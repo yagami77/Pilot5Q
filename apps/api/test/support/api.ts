@@ -74,6 +74,8 @@ export async function resetDatabase(): Promise<void> {
     "tournament_states",
     "tournament_events",
     "sessions",
+    "password_grants",
+    "invitations",
     "tournaments",
     "seasons",
     "auth_attempts",
@@ -82,28 +84,44 @@ export async function resetDatabase(): Promise<void> {
   await env.DB.batch(tables.map((t) => env.DB.prepare(`DELETE FROM ${t}`)));
 }
 
-/** Crée le compte du responsable national, comme le fait le script d'amorçage. */
+/**
+ * Crée un compte de responsable, comme le fait le script d'amorçage (administrateur par défaut,
+ * comme le compte de la mise en service).
+ */
 export async function seedResponsable(
   login = ADMIN_LOGIN,
   password = ADMIN_PASSWORD,
+  options: { admin?: boolean; name?: string } = {},
 ): Promise<string> {
   const id = crypto.randomUUID();
   const secret = await hashSecret(password, 1000);
   const now = new Date().toISOString();
   await env.DB.prepare(
     `INSERT INTO users (id, role, login, display_name, password_hash, password_salt,
-                        password_iterations, created_at, updated_at)
-     VALUES (?1, 'responsable', ?2, 'Responsable national', ?3, ?4, ?5, ?6, ?6)`,
+                        password_iterations, created_at, updated_at, is_admin)
+     VALUES (?1, 'responsable', ?2, ?7, ?3, ?4, ?5, ?6, ?6, ?8)`,
   )
-    .bind(id, login, secret.hash, secret.salt, secret.iterations, now)
+    .bind(
+      id,
+      login,
+      secret.hash,
+      secret.salt,
+      secret.iterations,
+      now,
+      options.name ?? "Responsable national",
+      options.admin === false ? 0 : 1,
+    )
     .run();
   return id;
 }
 
-/** Connecte le responsable et renvoie son jeton de session. */
-export async function loginResponsable(): Promise<string> {
+/** Connecte un responsable et renvoie son jeton de session. */
+export async function loginResponsable(
+  login = ADMIN_LOGIN,
+  password = ADMIN_PASSWORD,
+): Promise<string> {
   const response = await call("POST", "/api/auth/login", {
-    body: { login: ADMIN_LOGIN, password: ADMIN_PASSWORD },
+    body: { login, password },
   });
   if (response.status !== 200 || !response.cookie)
     throw new Error(`Connexion du responsable refusée (${response.status})`);

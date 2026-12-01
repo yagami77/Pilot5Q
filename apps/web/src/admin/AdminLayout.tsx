@@ -71,11 +71,22 @@ function ServerNotices() {
   const { session } = useAuth();
   const toast = useToast();
   const refreshedAt = remote?.refreshedAt ?? null;
+  const me = session?.role === "responsable" ? session.displayName : null;
+  /** « par Thierry Martin », « par vous, sur un autre appareil » ; vide si le nom est inconnu. */
+  const byWhom = (name: string | null | undefined) =>
+    !name ? "" : name === me ? " par vous, sur un autre appareil," : ` par ${name}`;
+  const refreshedBy = byWhom(remote?.refreshedBy);
   useEffect(() => {
-    if (refreshedAt) toast("Saison mise à jour : elle a été modifiée depuis un autre appareil");
-  }, [refreshedAt, toast]);
+    if (refreshedAt)
+      toast(
+        refreshedBy
+          ? `Saison mise à jour : elle a été modifiée${refreshedBy.replace(/,$/, "")}`
+          : "Saison mise à jour : elle a été modifiée depuis un autre appareil",
+      );
+  }, [refreshedAt, refreshedBy, toast]);
   if (!remote) return null;
   const offline = session?.role === "responsable" && session.offline;
+  const conflictBy = byWhom(remote.conflict?.by);
   return (
     <>
       {remote.conflict ? (
@@ -103,10 +114,13 @@ function ServerNotices() {
             </>
           }
         >
-          <b>La saison a été modifiée depuis un autre appareil.</b> La version du serveur a été
-          rechargée ; vos dernières modifications sur cet appareil ({frDateTime(remote.conflict.at)}
-          ) n'ont pas été enregistrées, pour ne rien écraser. Elles sont gardées de côté :
-          refaites-les ici, ou téléchargez-les pour les comparer.
+          <b>
+            La saison a été modifiée
+            {conflictBy ? conflictBy.replace(/,$/, "") : " depuis un autre appareil"}.
+          </b>{" "}
+          La version du serveur a été rechargée ; vos dernières modifications sur cet appareil (
+          {frDateTime(remote.conflict.at)}) n'ont pas été enregistrées, pour ne rien écraser. Elles
+          sont gardées de côté : refaites-les ici, ou téléchargez-les pour les comparer.
         </Banner>
       ) : null}
       {remote.state === "error" && remote.message ? (

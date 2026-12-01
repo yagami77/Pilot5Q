@@ -58,6 +58,7 @@ function loggedInApi(): ApiClient & { open: boolean } {
     },
     put: <T,>() => Promise.reject<T>(new Error("inutilisé")),
     del: <T,>() => Promise.reject<T>(new Error("inutilisé")),
+    patch: <T,>() => Promise.reject<T>(new Error("inutilisé")),
   };
   return api;
 }

@@ -25,6 +25,8 @@ class FakeSeasons implements ApiClient {
   down = false;
   refusal: ApiError | null = null;
   puts: { version: number; doc: SeasonDocument }[] = [];
+  /** Nom de l'auteur de la dernière écriture, tel que le serveur le donne. */
+  author: string | null = null;
 
   private check() {
     if (this.down) throw new NetworkError();
@@ -39,7 +41,7 @@ class FakeSeasons implements ApiClient {
       } as T;
     const row = this.rows.get(decodeURIComponent(path.slice("/seasons/".length)));
     if (!row) throw new ApiError(404, "not_found", "Saison introuvable.");
-    return structuredClone({ id: row.doc.id, ...row }) as T;
+    return structuredClone({ id: row.doc.id, ...row, updatedByName: this.author }) as T;
   }
   async put<T>(path: string, body: unknown): Promise<T> {
     await Promise.resolve();
@@ -61,6 +63,9 @@ class FakeSeasons implements ApiClient {
     const id = decodeURIComponent(path.slice("/seasons/".length));
     if (!this.rows.delete(id)) throw new ApiError(404, "not_found", "Saison introuvable.");
     return { ok: true } as T;
+  }
+  patch<T>(): Promise<T> {
+    return Promise.reject(new Error("inutilisé"));
   }
   post<T>(): Promise<T> {
     return Promise.reject(new Error("inutilisé"));
@@ -229,6 +234,25 @@ describe("saison sur le serveur", () => {
     expect(d.seen.map((s) => s?.updatedAt)).toEqual(["v2 d'ailleurs"]);
     expect(d.last()).toMatchObject({ version: 2, conflict: null });
     expect(d.last().refreshedAt).not.toBeNull();
+  });
+
+  it("le nom de la personne qui a modifié est connu : conflit et mise à jour le disent", async () => {
+    const server = new FakeSeasons();
+    server.remote(season("v1"));
+    const d = device(server);
+    await d.sync.load();
+    server.author = "Thierry Martin";
+    server.remote(season("v2 de Thierry"));
+    await d.sync.refresh();
+    expect(d.last().refreshedBy).toBe("Thierry Martin");
+    server.remote(season("v3 de Thierry"));
+    d.sync.edit(season("ma modification"));
+    d.env.advance(SEASON_PUSH_DELAY_MS);
+    await d.sync.settled();
+    expect(d.last().conflict).toMatchObject({
+      by: "Thierry Martin",
+      mine: { updatedAt: "ma modification" },
+    });
   });
 
   it("session expirée (401) : les modifications restent sur l'appareil, l'envoi reprend ensuite", async () => {

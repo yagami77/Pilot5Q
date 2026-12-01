@@ -249,14 +249,23 @@ describe("connexion du directeur de jeu", () => {
     expect(stored?.tournament_id).toBe(tournament.id);
   });
 
-  it("avec deux tournois pour le même email, chaque code ouvre son tournoi", async () => {
+  it("avec deux tournois pour le même email : le plus récent, ou celui désigné", async () => {
     const admin = await loginResponsable();
     const first = await createTournament(admin, { id: "tournoi-a" });
     const second = await createTournament(admin, { id: "tournoi-b" });
-    const a = await call("GET", "/api/auth/me", { session: await loginDj(DJ_EMAIL, first.code) });
     const b = await call("GET", "/api/auth/me", { session: await loginDj(DJ_EMAIL, second.code) });
-    expect(a.body).toMatchObject({ tournamentId: "tournoi-a" });
     expect(b.body).toMatchObject({ tournamentId: "tournoi-b" });
+    // Un seul code est essayé par requête (une dérivation PBKDF2) : l'autre tournoi se désigne.
+    const plain = await call("POST", "/api/auth/dj", {
+      body: { email: DJ_EMAIL, code: first.code },
+    });
+    expect(plain.status).toBe(401);
+    const named = await call("POST", "/api/auth/dj", {
+      body: { email: DJ_EMAIL, code: first.code, tournamentId: "tournoi-a" },
+    });
+    expect(named.status).toBe(200);
+    const a = await call("GET", "/api/auth/me", { session: named.cookie });
+    expect(a.body).toMatchObject({ tournamentId: "tournoi-a" });
   });
 
   it("refuse un mauvais code, un email inconnu et un code expiré", async () => {

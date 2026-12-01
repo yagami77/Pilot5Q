@@ -31,6 +31,10 @@ export interface ResponsableSession {
   server?: boolean;
   /** Serveur injoignable : session connue de cet appareil, tenue pour valable en attendant. */
   offline?: boolean;
+  /** Identifiant du compte sur le serveur. */
+  userId?: string;
+  /** Administrateur des comptes (serveur) : invitations, désactivations, sauvegarde. */
+  admin?: boolean;
 }
 
 /** Session d'un directeur de jeu : limitée à SON tournoi. */

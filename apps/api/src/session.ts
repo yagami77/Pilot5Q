@@ -24,6 +24,8 @@ export interface SessionUser {
   role: Role;
   login: string;
   name: string;
+  /** Administrateur des comptes (responsable seulement) : invitations, désactivations, sauvegarde. */
+  admin: boolean;
 }
 
 export interface Session {
@@ -45,6 +47,7 @@ interface SessionRow {
   role: Role;
   login: string;
   display_name: string;
+  is_admin: number;
 }
 
 /**
@@ -72,6 +75,7 @@ export async function openSession(
          VALUES (?1, ?2, ?3, ?4, ?5)`,
       )
       .bind(tokenHash, user.id, tournamentId, createdAt, expiresAt),
+    db.prepare("UPDATE users SET last_login_at = ?2 WHERE id = ?1").bind(user.id, createdAt),
     ...extra,
   ]);
   setCookie(c, SESSION_COOKIE, token, {
@@ -92,18 +96,25 @@ export async function readSession(c: AppContext): Promise<Session | null> {
   const tokenHash = await sha256Hex(token);
   const row = await c.env.DB.prepare(
     `SELECT s.token_hash, s.tournament_id, s.expires_at, u.id AS user_id, u.role, u.login,
-            u.display_name
+            u.display_name, u.is_admin
      FROM sessions s JOIN users u ON u.id = s.user_id
-     WHERE s.token_hash = ?1 AND s.expires_at > ?2`,
+     WHERE s.token_hash = ?1 AND s.expires_at > ?2 AND u.disabled_at IS NULL`,
   )
     .bind(tokenHash, new Date().toISOString())
     .first<SessionRow>();
   if (!row) return null;
+  // Un compte désactivé n'a plus de session (condition ci-dessus), même si une ligne subsiste.
   // Une session de directeur de jeu sans tournoi n'a aucun droit : elle est tenue pour invalide.
   if (row.role === "dj" && !row.tournament_id) return null;
   return {
     tokenHash: row.token_hash,
-    user: { id: row.user_id, role: row.role, login: row.login, name: row.display_name },
+    user: {
+      id: row.user_id,
+      role: row.role,
+      login: row.login,
+      name: row.display_name,
+      admin: row.role === "responsable" && row.is_admin === 1,
+    },
     tournamentId: row.role === "dj" ? row.tournament_id : null,
     expiresAt: row.expires_at,
   };
@@ -132,6 +143,14 @@ export async function requireResponsable(c: AppContext): Promise<Session> {
   const session = await requireSession(c);
   if (session.user.role !== "responsable")
     throw forbidden("Cette action est réservée au responsable national.");
+  return session;
+}
+
+/** Session d'un responsable administrateur exigée (401 sans session, 403 sinon). */
+export async function requireAdmin(c: AppContext): Promise<Session> {
+  const session = await requireResponsable(c);
+  if (!session.user.admin)
+    throw forbidden("Cette action est réservée à un administrateur des comptes.", "not_admin");
   return session;
 }
 

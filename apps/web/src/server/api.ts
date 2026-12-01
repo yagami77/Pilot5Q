@@ -36,6 +36,7 @@ export interface ApiClient {
   post<T>(path: string, body?: unknown): Promise<T>;
   put<T>(path: string, body: unknown): Promise<T>;
   del<T>(path: string): Promise<T>;
+  patch<T>(path: string, body: unknown): Promise<T>;
 }
 
 /** Délai au-delà duquel une requête est tenue pour perdue. */
@@ -88,6 +89,7 @@ export function createApi(base = "", fetcher: Fetcher = (i, init) => fetch(i, in
     post: (path, body = {}) => request("POST", path, body),
     put: (path, body) => request("PUT", path, body),
     del: (path) => request("DELETE", path),
+    patch: (path, body) => request("PATCH", path, body),
   };
 }
 
@@ -105,7 +107,14 @@ export function errorMessage(error: unknown, fallback = "Une erreur est survenue
 /* ---------- Formes des réponses utilisées par l'interface ---------- */
 
 export interface ServerSession {
-  user: { id: string; role: "responsable" | "dj"; login: string; name: string };
+  user: {
+    id: string;
+    role: "responsable" | "dj";
+    login: string;
+    name: string;
+    /** Administrateur des comptes (responsable). */
+    admin?: boolean;
+  };
   tournamentId: string | null;
   expiresAt: string;
 }

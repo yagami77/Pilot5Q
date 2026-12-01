@@ -14,6 +14,7 @@ import { publicRoutes } from "./routes/public";
 import { seasons } from "./routes/seasons";
 import { setup } from "./routes/setup";
 import { tournaments } from "./routes/tournaments";
+import { invitations, users } from "./routes/users";
 import type { AppEnv } from "./session";
 
 const api = new Hono<AppEnv>();
@@ -44,6 +45,8 @@ api.route("/setup", setup);
 api.route("/auth", auth);
 api.route("/seasons", seasons);
 api.route("/tournaments", tournaments);
+api.route("/users", users);
+api.route("/invitations", invitations);
 api.route("/public", publicRoutes);
 
 const app = new Hono<AppEnv>();

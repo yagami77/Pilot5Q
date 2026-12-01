@@ -152,7 +152,17 @@ export class ServerAuthProvider implements AuthProvider {
           ? known.startedAt
           : this.now().toISOString(),
       server: true,
+      userId: me.user.id,
+      admin: me.user.admin === true,
     };
+  }
+
+  /**
+   * Session ouverte par le serveur hors des formulaires de connexion (lien d'invitation ou de
+   * réinitialisation accepté) : elle est adoptée comme une connexion.
+   */
+  async adoptSession(me: ServerSession): Promise<ResponsableSession | DjSession> {
+    return this.adopt(me);
   }
 
   private async dj(me: ServerSession): Promise<DjSession> {
@@ -397,19 +407,25 @@ export class ServerAuthProvider implements AuthProvider {
 
   createAccount(): Promise<void> {
     return Promise.reject(
-      new Error("La création d'autres comptes de responsable n'est pas encore proposée."),
+      new Error(
+        "Sur le serveur, un autre responsable est invité par un lien (Paramètres, « Comptes »).",
+      ),
     );
   }
 
+  /**
+   * Deux requêtes, une dérivation PBKDF2 chacune (limite de calcul de l'offre gratuite) :
+   * l'ancien mot de passe vérifié donne un jeton de 5 minutes, qui accompagne le nouveau.
+   */
   async changePassword(
     _username: string,
     password: string,
     currentPassword?: string,
   ): Promise<void> {
     // Un refus du serveur (`ApiError`) porte déjà son message en français : il remonte tel quel.
-    await this.api.post("/auth/password", {
+    const { token } = await this.api.post<{ token: string }>("/auth/password/verify", {
       currentPassword: currentPassword ?? "",
-      newPassword: password,
     });
+    await this.api.post("/auth/password", { token, newPassword: password });
   }
 }

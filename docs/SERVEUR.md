@@ -19,18 +19,20 @@ continue hors ligne. Voir « Modes », « Synchronisation du journal » et « R�
   sont pas des secrets). Deux secrets, jamais dans le dépôt : le jeton d'API du déploiement (dans
   GitHub) et le code de première mise en service `SETUP_CODE` (secret du Worker).
 
-## Schéma (`migrations/0001_init.sql`, `0002_sync.sql`)
+## Schéma (`migrations/0001_init.sql` à `0003_accounts.sql`)
 
-| Table               | Contenu                                                                                                                                                                                                                                             |
-| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `users`             | Comptes : rôle `responsable` ou `dj`, identifiant (ou email), nom affiché, mot de passe haché (PBKDF2-SHA256, sel par compte, itérations stockées). Un DJ n'a pas de mot de passe.                                                                  |
-| `sessions`          | SHA-256 du jeton (jamais le jeton), utilisateur, tournoi autorisé (null pour un responsable), expiration.                                                                                                                                           |
-| `seasons`           | Document JSON de la saison, `version` (verrou optimiste), date et auteur de la dernière écriture.                                                                                                                                                   |
-| `tournaments`       | Saison, étape, nom, ville ; accès du DJ (email, code à 6 chiffres haché, expiration) ; tête du journal (`head_seq`), révision (`rev`), état de clôture ; `dj_locked_at` : clôture de l'étape par le responsable (le DJ ne fait plus que consulter). |
-| `tournament_events` | Journal : clé `(tournament_id, seq)`, type, `payload` JSON, horodatage `at`, auteur.                                                                                                                                                                |
-| `tournament_states` | État du tournoi à la tête du journal (résultat du rejeu), pour ne pas tout rejouer à chaque score. Se reconstruit depuis le journal.                                                                                                                |
-| `journal_ops`       | Trace de chaque opération : qui, quand, séquence de base, troncature, nombre d'événements ajoutés et retirés, révision obtenue (`rev`), identifiant donné par le poste (`op_id`). Les événements retirés par une annulation y sont conservés.       |
-| `auth_attempts`     | Compteurs d'essais de connexion ratés (fenêtre glissante).                                                                                                                                                                                          |
+| Table               | Contenu                                                                                                                                                                                                                                                            |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `users`             | Comptes : rôle `responsable` ou `dj`, identifiant (ou email), nom affiché, mot de passe haché (PBKDF2-SHA256, sel par compte, itérations stockées), administrateur (`is_admin`), désactivation (`disabled_at`), dernière connexion. Un DJ n'a pas de mot de passe. |
+| `invitations`       | Liens envoyés par un administrateur : SHA-256 du jeton, type `invite` ou `reset`, nom affiché prévu, compte visé (réinitialisation), créateur, expiration (7 jours), date d'utilisation.                                                                           |
+| `password_grants`   | Jetons de changement de mot de passe (SHA-256), 5 minutes, liés à la session qui a vérifié l'ancien mot de passe.                                                                                                                                                  |
+| `sessions`          | SHA-256 du jeton (jamais le jeton), utilisateur, tournoi autorisé (null pour un responsable), expiration.                                                                                                                                                          |
+| `seasons`           | Document JSON de la saison, `version` (verrou optimiste), date et auteur de la dernière écriture.                                                                                                                                                                  |
+| `tournaments`       | Saison, étape, nom, ville ; accès du DJ (email, code à 6 chiffres haché, expiration) ; tête du journal (`head_seq`), révision (`rev`), état de clôture ; `dj_locked_at` : clôture de l'étape par le responsable (le DJ ne fait plus que consulter).                |
+| `tournament_events` | Journal : clé `(tournament_id, seq)`, type, `payload` JSON, horodatage `at`, auteur.                                                                                                                                                                               |
+| `tournament_states` | État du tournoi à la tête du journal (résultat du rejeu), pour ne pas tout rejouer à chaque score. Se reconstruit depuis le journal.                                                                                                                               |
+| `journal_ops`       | Trace de chaque opération : qui, quand, séquence de base, troncature, nombre d'événements ajoutés et retirés, révision obtenue (`rev`), identifiant donné par le poste (`op_id`). Les événements retirés par une annulation y sont conservés.                      |
+| `auth_attempts`     | Compteurs d'essais de connexion ratés (fenêtre glissante).                                                                                                                                                                                                         |
 
 ## Routes
 
@@ -44,7 +46,16 @@ Réponses en JSON. Erreurs : `{ "error": { "code", "message", "details"? } }`, m
 | `POST /api/auth/login`                               | public                     | Responsable : `{ login, password }`.                                                                                                                                                   |
 | `POST /api/auth/dj`                                  | public                     | DJ : `{ email, code, tournamentId? }`. Session limitée à UN tournoi.                                                                                                                   |
 | `POST /api/auth/logout`, `GET /api/auth/me`          | session                    | Fermer / lire la session.                                                                                                                                                              |
-| `POST /api/auth/password`                            | responsable                | `{ currentPassword, newPassword }` (12 caractères au moins). Ferme les autres sessions du compte. 5 essais ratés par quart d'heure.                                                    |
+| `POST /api/auth/password/verify`                     | responsable                | `{ currentPassword }` → `{ token, expiresAt }` : jeton de 5 minutes. 5 essais ratés par quart d'heure. Voir « Changement de mot de passe ».                                            |
+| `POST /api/auth/password`                            | responsable                | `{ token, newPassword }` (12 caractères au moins). Ferme les autres sessions du compte.                                                                                                |
+| `GET /api/users`                                     | administrateur             | Responsables : `{ users: [{ id, login, name, admin, disabledAt, lastLoginAt, createdAt, me }] }`, sans aucun hachage.                                                                  |
+| `POST /api/users/invitations`                        | administrateur             | `{ displayName }` → `{ invitation, link }` : le lien `https://<origine>/invitation/<jeton>` n'est donné que dans cette réponse.                                                        |
+| `GET /api/users/invitations`                         | administrateur             | Liens en attente (invitations et réinitialisations), sans jeton.                                                                                                                       |
+| `DELETE /api/users/invitations/:id`                  | administrateur             | Annule un lien en attente (404 s'il a déjà servi).                                                                                                                                     |
+| `PATCH /api/users/:id`                               | administrateur             | `{ disabled?, admin? }`. 409 `cannot_disable_self`, 409 `last_admin`. Désactiver ferme les sessions du compte et retire ses liens en attente.                                          |
+| `POST /api/users/:id/reset`                          | administrateur             | Lien de réinitialisation à usage unique (remplace le précédent). 409 si le compte est désactivé.                                                                                       |
+| `GET /api/invitations/:token`                        | public                     | `{ kind, displayName, login, expiresAt }` ; 404 `invitation_not_found`, 410 `invitation_expired` ou `invitation_used`.                                                                 |
+| `POST /api/invitations/:token/accept`                | public, limité en essais   | Invitation : `{ login, password }` (201, compte créé) ; réinitialisation : `{ password }`. Ouvre la session. 10 échecs par adresse IP et par quart d'heure.                            |
 | `GET /api/seasons`                                   | responsable                | Saisons enregistrées, la plus récente d'abord : `{ seasons: [{ id, version, updatedAt, updatedBy }] }`, sans les documents.                                                            |
 | `GET /api/seasons/:id`                               | responsable                | `{ id, version, doc, updatedAt, updatedBy }`.                                                                                                                                          |
 | `PUT /api/seasons/:id`                               | responsable                | `{ version, doc }` ; `version` = version lue (0 pour créer). 409 `version_conflict` sinon.                                                                                             |
@@ -91,7 +102,9 @@ C'est ainsi que « Annuler » et « Rétablir » du cockpit se synchronisent : u
 
 ## Droits
 
-- **Responsable** : tout.
+- **Responsable** : tout, sauf l'administration des comptes.
+- **Administrateur** (un responsable dont `is_admin` vaut 1) : en plus, les routes `/api/users/*`
+  (inviter, désactiver, réactiver, donner ou retirer ce rôle, lien de réinitialisation).
 - **Directeur de jeu** : lit et écrit uniquement dans SON tournoi (403 ailleurs), et seulement
   tant que le tournoi n'a jamais été clôturé et que le responsable n'a pas clôturé l'étape
   (`dj-lock`).
@@ -106,9 +119,18 @@ C'est ainsi que « Annuler » et « Rétablir » du cockpit se synchronisent : u
   (`HttpOnly; Secure; SameSite=Lax; Path=/`). Seul son SHA-256 est en base. Durée : 7 jours
   (un DJ : au plus jusqu'à l'expiration de son code).
 - Mots de passe et codes : PBKDF2-SHA256 (WebCrypto), comparaison à temps constant.
+- Liens d'invitation et de réinitialisation : jeton de 32 octets aléatoires, dont seul le SHA-256
+  est en base (comparé à temps constant) ; à usage unique, 7 jours ; jamais renvoyé après sa
+  création.
+- Compte désactivé : connexion refusée (403 `account_disabled`, dit seulement à qui donne le bon
+  mot de passe), sessions fermées, et toute session qui subsisterait est refusée à la lecture.
 - Limite d'essais sur les deux connexions et sur le changement de mot de passe : 5 échecs par
   compte et 30 par adresse IP sur une fenêtre glissante de 15 minutes (429 `too_many_attempts`,
-  en-tête `Retry-After`). Code de mise en service : 5 échecs par adresse IP.
+  en-tête `Retry-After`). Code de mise en service : 5 échecs par adresse IP. Acceptation d'un lien :
+  10 échecs (lien inconnu, expiré ou déjà utilisé) par adresse IP.
+- **Une seule dérivation PBKDF2 par requête** (test `test/cost.test.ts`) : la connexion d'un DJ
+  n'essaie que son tournoi le plus récent (un autre se désigne par `tournamentId`), et le
+  changement de mot de passe se fait en deux requêtes.
 - Les emails des joueurs ne sortent que par des routes à session : le document de saison
   (responsable) et le journal d'un tournoi (responsable, DJ de ce tournoi). Les deux routes
   publiques (`tn.json`, `ranking.json`) n'en contiennent pas.
@@ -195,8 +217,48 @@ déploiements suivants. Transmettre la valeur au responsable par un canal sûr ;
 sur `https://pilot5q.com/?acces=responsable`. Une fois le compte créé, la route refuse toute
 nouvelle création : le secret peut être supprimé (`DELETE …/secrets/SETUP_CODE`).
 
+Le compte créé par la mise en service est **administrateur** : c'est lui qui invite les autres
+responsables (voir « Comptes des responsables »). La migration `0003_accounts.sql` a rendu
+administrateurs tous les responsables qui existaient au moment où elle s'est appliquée (en
+production : le compte du propriétaire, créé le 1er décembre 2026).
+
 Le mot de passe se change ensuite dans **Paramètres, « Mon compte »** (ancien mot de passe,
 nouveau saisi deux fois).
+
+## Comptes des responsables
+
+Plusieurs responsables nationaux, chacun avec son compte (lui, Alberto, Thierry, d'autres plus
+tard). Dans **Paramètres**, un administrateur voit la carte **« Comptes »** :
+
+- la liste des responsables : nom, identifiant, administrateur ou non, dernière connexion,
+  désactivé ;
+- **« Inviter un responsable »** : le nom de la personne, puis un lien
+  `https://pilot5q.com/invitation/<jeton>` à copier, « valable 7 jours, à usage unique : envoyez-le
+  vous-même à la personne ». Pilot5Q n'envoie aucun email ; le lien n'est affiché qu'une fois ;
+- les **liens en attente** (invitations et réinitialisations), qu'on peut annuler ;
+- **Désactiver / Réactiver** (on ne se désactive pas soi-même), **Lien de réinitialisation** (mot
+  de passe oublié : un lien à usage unique, que l'administrateur transmet), **Rendre
+  administrateur / Retirer le rôle d'administrateur** (il reste toujours au moins un
+  administrateur actif).
+
+La personne invitée ouvre le lien : la page publique `/invitation/<jeton>` lui fait choisir son
+identifiant (l'identifiant `responsable` reste réservé à la démonstration) et son mot de passe,
+saisi deux fois (12 caractères au moins) ; son compte est créé, non administrateur, et sa session
+ouverte. Un lien de réinitialisation ne demande que le nouveau mot de passe, et ferme les autres
+sessions du compte. Un lien expiré, déjà utilisé ou annulé donne un message clair.
+
+Les bandeaux de conflit de saison nomment la personne qui a modifié (`updatedByName`, donné par
+`GET /api/seasons/:id` et par le 409), quand le serveur la connaît.
+
+**Voie de secours.** Le script d'amorçage (`seed:admin`, ci-dessous) écrit un compte
+administrateur et actif : il sert aussi si plus aucun administrateur ne peut se connecter.
+
+### Changement de mot de passe
+
+En deux requêtes, pour qu'aucune ne fasse plus d'une dérivation PBKDF2 (environ 6 ms, pour 10 ms
+de calcul permises par requête sur l'offre gratuite) : `POST /api/auth/password/verify` vérifie
+l'ancien mot de passe et rend un jeton de 5 minutes, à usage unique et lié à la session ;
+`POST /api/auth/password` pose le nouveau avec ce jeton. L'interface enchaîne les deux.
 
 ## Amorcer le premier responsable par script (autre voie)
 
@@ -310,9 +372,9 @@ conflit : le serveur nomme l'opération déjà passée (`ops`), elle n'est ni re
   appareil, à rapporter aux 100 000 requêtes par jour de l'offre gratuite.
 - La touche Entrée de la saisie enregistre parfois deux fois le même score (comportement
   antérieur au serveur) : sans effet sur le tournoi, mais c'est une opération de plus.
-- Coûts non mesurés sur Cloudflare : la mise en service (un hachage, environ 6 ms d'après le banc),
-  le changement de mot de passe (deux hachages, environ 12 ms : opération rare, au-dessus de la
-  limite de 10 ms), et le rejeu complet d'une annulation (voir « Mesure »).
+- Coûts non mesurés sur Cloudflare : la mise en service, la connexion, l'acceptation d'un lien et
+  chacune des deux requêtes du changement de mot de passe (un hachage chacune, environ 6 ms d'après
+  le banc), et le rejeu complet d'une annulation (voir « Mesure »).
 
 ## Parcours de bout en bout
 
@@ -416,6 +478,5 @@ Piste côté domaine, hors de ce lot : les 48 scores des poules National coûten
    convenir avec l'application de l'adresse lue et de la saison courante.
 3. Synchroniser ce qui reste propre à chaque appareil (voir « Limites connues ») : suivi local du
    DJ, notifications du responsable, pièces jointes.
-4. Plusieurs comptes de responsable (un seul aujourd'hui, créé à la mise en service).
-5. Non vérifié sans accès à Cloudflare : le CPU réellement facturé (mise en service, changement de
+4. Non vérifié sans accès à Cloudflare : le CPU réellement facturé (mise en service, changement de
    mot de passe, lecture toutes les 5 secondes), et le plafond d'itérations PBKDF2 de la plateforme.

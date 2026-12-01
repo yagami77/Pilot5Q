@@ -103,12 +103,16 @@ function configuredIterations(option) {
 
 const quote = (text) => `'${String(text).replaceAll("'", "''")}'`;
 
-/** SQL d'amorçage : crée le compte ou remplace son mot de passe, et ferme ses sessions. */
+/**
+ * SQL d'amorçage : crée le compte ou remplace son mot de passe, et ferme ses sessions. Le compte
+ * écrit par le script est administrateur et actif : c'est aussi la voie de secours si plus aucun
+ * administrateur ne peut se connecter.
+ */
 function seedSql({ login, name, secret, now }) {
   return [
-    `INSERT INTO users (id, role, login, display_name, password_hash, password_salt, password_iterations, created_at, updated_at)`,
-    `VALUES (${quote(randomUUID())}, 'responsable', ${quote(login)}, ${quote(name)}, ${quote(secret.hash)}, ${quote(secret.salt)}, ${secret.iterations}, ${quote(now)}, ${quote(now)})`,
-    `ON CONFLICT (role, login) DO UPDATE SET display_name = excluded.display_name, password_hash = excluded.password_hash, password_salt = excluded.password_salt, password_iterations = excluded.password_iterations, updated_at = excluded.updated_at;`,
+    `INSERT INTO users (id, role, login, display_name, password_hash, password_salt, password_iterations, created_at, updated_at, is_admin)`,
+    `VALUES (${quote(randomUUID())}, 'responsable', ${quote(login)}, ${quote(name)}, ${quote(secret.hash)}, ${quote(secret.salt)}, ${secret.iterations}, ${quote(now)}, ${quote(now)}, 1)`,
+    `ON CONFLICT (role, login) DO UPDATE SET display_name = excluded.display_name, password_hash = excluded.password_hash, password_salt = excluded.password_salt, password_iterations = excluded.password_iterations, updated_at = excluded.updated_at, is_admin = 1, disabled_at = NULL;`,
     `DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE role = 'responsable' AND login = ${quote(login)});`,
     `DELETE FROM auth_attempts WHERE key = ${quote(`login:account:${login}`)};`,
     "",

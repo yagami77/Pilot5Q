@@ -25,6 +25,7 @@ import { setRole } from "@/admin/role";
 import { titleCase } from "@/lib/format";
 import { setStorageScope } from "@/lib/storageScope";
 import { detectMode, rememberedMode, type AppMode } from "@/server/mode";
+import type { ServerSession } from "@/server/api";
 import { purgeServerCopies } from "@/server/purge";
 
 import { LocalAuthProvider, normalizeCode, normalizeEmail } from "./local";
@@ -75,6 +76,8 @@ export interface AuthContextValue {
   logout: () => Promise<void>;
   /** Relit la session (après une clôture, un retrait d'accès, le retour du réseau). */
   refresh: () => Promise<void>;
+  /** Session ouverte par le serveur en acceptant un lien d'invitation ou de réinitialisation. */
+  adoptServerSession: (me: ServerSession) => Promise<void>;
 }
 
 const Ctx = createContext<AuthContextValue | null>(null);
@@ -236,6 +239,20 @@ export function SessionProvider({
     [provider, serverProvider, apply],
   );
 
+  const adoptServerSession = useCallback(
+    async (me: ServerSession) => {
+      const s = await serverProvider.adoptSession(me);
+      await provider.logout().catch(() => undefined);
+      setSetup({ needsSetup: false, available: false });
+      if (modeRef.current !== "server") {
+        modeRef.current = "server";
+        setMode("server");
+      }
+      apply(s);
+    },
+    [provider, serverProvider, apply],
+  );
+
   const startDemo = useCallback(async () => {
     const s = await provider.startDemo();
     await leaveServer();
@@ -266,6 +283,7 @@ export function SessionProvider({
       startDemo,
       logout,
       refresh,
+      adoptServerSession,
     }),
     [
       ready,
@@ -280,6 +298,7 @@ export function SessionProvider({
       startDemo,
       logout,
       refresh,
+      adoptServerSession,
     ],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

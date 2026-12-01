@@ -1,4 +1,4 @@
-/** Première mise en service et changement de mot de passe du responsable. */
+/** Première mise en service (compte administrateur) et changement de mot de passe du responsable. */
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
 
@@ -135,7 +135,7 @@ describe("première mise en service", () => {
   });
 });
 
-describe("changement de mot de passe", () => {
+describe("changement de mot de passe, en deux requêtes", () => {
   const NEW = "nouveau mot de passe long";
   let admin: string;
 
@@ -144,20 +144,36 @@ describe("changement de mot de passe", () => {
     admin = await loginResponsable();
   });
 
+  const verify = (session: string | null, currentPassword: string) =>
+    call<{ token: string; expiresAt: string }>("POST", "/api/auth/password/verify", {
+      session,
+      body: { currentPassword },
+    });
   const change = (session: string | null, body: Record<string, unknown>) =>
     call("POST", "/api/auth/password", { session, body });
 
   it("est réservé au responsable connecté", async () => {
-    const body = { currentPassword: ADMIN_PASSWORD, newPassword: NEW };
-    expect((await change(null, body)).status).toBe(401);
+    expect((await verify(null, ADMIN_PASSWORD)).status).toBe(401);
+    expect((await change(null, { token: "x".repeat(43), newPassword: NEW })).status).toBe(401);
     const tournament = await createTournament(admin);
     const dj = await loginDj(tournament.email, tournament.code);
-    expect((await change(dj, body)).status).toBe(403);
+    expect((await verify(dj, ADMIN_PASSWORD)).status).toBe(403);
+    expect((await change(dj, { token: "x".repeat(43), newPassword: NEW })).status).toBe(403);
   });
 
-  it("change le mot de passe, ferme les autres sessions et garde celle en cours", async () => {
+  it("ancien mot de passe vérifié, puis nouveau : les autres sessions sont fermées", async () => {
     const other = await loginResponsable();
-    const done = await change(admin, { currentPassword: ADMIN_PASSWORD, newPassword: NEW });
+    const checked = await verify(admin, ADMIN_PASSWORD);
+    expect(checked.status).toBe(200);
+    expect(checked.body.token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    // Jeton valable 5 minutes, dont seule l'empreinte est en base.
+    const left = Date.parse(checked.body.expiresAt) - Date.now();
+    expect(left).toBeGreaterThan(4 * 60 * 1000);
+    expect(left).toBeLessThanOrEqual(5 * 60 * 1000);
+    const stored = await env.DB.prepare("SELECT token_hash FROM password_grants").all();
+    expect(JSON.stringify(stored.results)).not.toContain(checked.body.token);
+
+    const done = await change(admin, { token: checked.body.token, newPassword: NEW });
     expect(done.status).toBe(200);
     expect((await call("GET", "/api/auth/me", { session: admin })).status).toBe(200);
     expect((await call("GET", "/api/auth/me", { session: other })).status).toBe(401);
@@ -165,33 +181,61 @@ describe("changement de mot de passe", () => {
       body: { login: ADMIN_LOGIN, password: ADMIN_PASSWORD },
     });
     expect(old.status).toBe(401);
-    const fresh = await call("POST", "/api/auth/login", {
-      body: { login: ADMIN_LOGIN, password: NEW },
-    });
-    expect(fresh.status).toBe(200);
+    expect(
+      (await call("POST", "/api/auth/login", { body: { login: ADMIN_LOGIN, password: NEW } }))
+        .status,
+    ).toBe(200);
   });
 
-  it("refuse un mauvais mot de passe actuel, un nouveau trop court ou identique", async () => {
-    const wrong = await change(admin, { currentPassword: "pas le bon", newPassword: NEW });
+  it("le jeton ne sert qu'une fois, pour cette session, et pas au-delà de 5 minutes", async () => {
+    const { token } = (await verify(admin, ADMIN_PASSWORD)).body;
+    // Une autre session du même compte ne peut pas s'en servir.
+    const other = await loginResponsable();
+    const stolen = await change(other, { token, newPassword: NEW });
+    expect(stolen.status).toBe(403);
+    expect(errorCode(stolen)).toBe("password_grant_invalid");
+    expect((await change(admin, { token, newPassword: NEW })).status).toBe(200);
+    const again = await change(admin, { token, newPassword: "encore un autre mot de passe" });
+    expect(again.status).toBe(403);
+    expect(errorCode(again)).toBe("password_grant_invalid");
+
+    const second = (await verify(admin, NEW)).body.token;
+    await env.DB.prepare(
+      "UPDATE password_grants SET expires_at = '2000-01-01T00:00:00.000Z'",
+    ).run();
+    const late = await change(admin, {
+      token: second,
+      newPassword: "encore un autre mot de passe",
+    });
+    expect(late.status).toBe(403);
+    expect(errorCode(late)).toBe("password_grant_invalid");
+  });
+
+  it("deux envois simultanés du même jeton : un seul passe", async () => {
+    const { token } = (await verify(admin, ADMIN_PASSWORD)).body;
+    const [a, b] = await Promise.all([
+      change(admin, { token, newPassword: "premier nouveau mot de passe" }),
+      change(admin, { token, newPassword: "second nouveau mot de passe" }),
+    ]);
+    expect([a.status, b.status].sort()).toEqual([200, 403]);
+  });
+
+  it("refuse un mauvais mot de passe actuel, un nouveau trop court, l'ancienne forme en une requête", async () => {
+    const wrong = await verify(admin, "pas le bon");
     expect(wrong.status).toBe(401);
     expect(errorCode(wrong)).toBe("invalid_credentials");
-    const short = await change(admin, { currentPassword: ADMIN_PASSWORD, newPassword: "court" });
+    const { token } = (await verify(admin, ADMIN_PASSWORD)).body;
+    const short = await change(admin, { token, newPassword: "court" });
     expect(short.status).toBe(400);
-    const same = await change(admin, {
-      currentPassword: ADMIN_PASSWORD,
-      newPassword: ADMIN_PASSWORD,
-    });
-    expect(same.status).toBe(400);
+    const legacy = await change(admin, { currentPassword: ADMIN_PASSWORD, newPassword: NEW });
+    expect(legacy.status).toBe(400);
+    expect((legacy.body as { error: { message: string } }).error.message).toContain("deux temps");
     // Rien n'a changé.
     await loginResponsable();
   });
 
   it("bloque après trop d'essais ratés sur le mot de passe actuel", async () => {
-    for (let i = 0; i < 5; i++)
-      expect((await change(admin, { currentPassword: `faux ${i}`, newPassword: NEW })).status).toBe(
-        401,
-      );
-    const blocked = await change(admin, { currentPassword: ADMIN_PASSWORD, newPassword: NEW });
-    expect(blocked.status).toBe(429);
+    for (let i = 0; i < 5; i++) expect((await verify(admin, `faux ${i}`)).status).toBe(401);
+    expect((await verify(admin, ADMIN_PASSWORD)).status).toBe(429);
   });
 });

@@ -53,6 +53,18 @@ export function setupAttemptKeys(ip: string): AttemptKey[] {
   return [{ key: `setup:ip:${ip}`, max: MAX_SETUP_ATTEMPTS_PER_IP }];
 }
 
+/** Échecs tolérés par adresse IP sur l'acceptation d'un lien d'invitation ou de réinitialisation. */
+export const MAX_INVITATION_ATTEMPTS_PER_IP = 10;
+
+/**
+ * Clé surveillée pour l'acceptation d'un lien : l'adresse d'où vient la requête. Un jeton de
+ * 32 octets aléatoires ne se devine pas ; la limite borne surtout le nombre de dérivations PBKDF2
+ * qu'une adresse peut faire faire au serveur.
+ */
+export function invitationAttemptKeys(ip: string): AttemptKey[] {
+  return [{ key: `invitation:ip:${ip}`, max: MAX_INVITATION_ATTEMPTS_PER_IP }];
+}
+
 /** Nombre d'essais retenu pour une ligne, à l'instant `now`. */
 function weighted(row: AttemptRow, now: number): number {
   const index = Math.floor(now / ATTEMPT_WINDOW_MS);

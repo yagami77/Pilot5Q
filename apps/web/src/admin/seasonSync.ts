@@ -41,6 +41,8 @@ export interface SeasonConflict {
   at: string;
   /** Ce que cet appareil n'a pas pu enregistrer. */
   mine: SeasonDocument;
+  /** Nom de la personne qui a modifié la saison sur le serveur, quand il est connu. */
+  by?: string | null;
 }
 
 export interface SeasonSyncSnapshot {
@@ -52,6 +54,8 @@ export interface SeasonSyncSnapshot {
   conflict: SeasonConflict | null;
   /** La saison vient d'être mise à jour depuis un autre appareil (sans conflit). */
   refreshedAt: number | null;
+  /** Auteur de cette mise à jour, quand le serveur le connaît. */
+  refreshedBy: string | null;
 }
 
 export interface SeasonSyncEnv {
@@ -79,6 +83,8 @@ interface ServerSeason {
   id: string;
   version: number;
   doc: SeasonDocument;
+  /** Nom affiché de l'auteur de la dernière écriture (null : inconnu). */
+  updatedByName?: string | null;
 }
 
 const seasonPath = (id: string) => `/seasons/${encodeURIComponent(id)}`;
@@ -92,6 +98,7 @@ export class SeasonSync {
   private savedAt: number | null = null;
   private conflict: SeasonConflict | null = null;
   private refreshedAt: number | null = null;
+  private refreshedBy: string | null = null;
   private pushing: Promise<void> | null = null;
   private pushTimer: unknown = null;
   private retries = 0;
@@ -112,6 +119,7 @@ export class SeasonSync {
       savedAt: this.savedAt,
       conflict: this.conflict,
       refreshedAt: this.refreshedAt,
+      refreshedBy: this.refreshedBy,
     };
   }
 
@@ -176,7 +184,8 @@ export class SeasonSync {
         return cached;
       }
       if (!remote) return offline(null, "synced");
-      if (cached && meta?.dirty && id === current) this.raiseConflict(cached);
+      if (cached && meta?.dirty && id === current)
+        this.raiseConflict(cached, remote.updatedByName ?? null);
       this.adopt(remote);
       return remote.doc;
     } catch (error) {
@@ -244,6 +253,7 @@ export class SeasonSync {
         if (this.doc !== doc || this.meta.dirty || this.stopped) return;
         this.adopt(remote);
         this.refreshedAt = this.env.now();
+        this.refreshedBy = remote.updatedByName ?? null;
         this.opts.onDoc(remote.doc);
       }
       this.setState("synced", null);
@@ -308,8 +318,8 @@ export class SeasonSync {
     this.setState("synced", null);
   }
 
-  private raiseConflict(mine: SeasonDocument): void {
-    this.conflict = { at: new Date(this.env.now()).toISOString(), mine };
+  private raiseConflict(mine: SeasonDocument, by: string | null = null): void {
+    this.conflict = { at: new Date(this.env.now()).toISOString(), mine, by };
     void this.opts.storage.set(CONFLICT(mine.id), this.conflict).catch(() => undefined);
   }
 
@@ -417,7 +427,7 @@ export class SeasonSync {
     const mine = this.doc;
     try {
       const remote = await this.opts.api.get<ServerSeason>(seasonPath(id));
-      if (mine) this.raiseConflict(mine);
+      if (mine) this.raiseConflict(mine, remote.updatedByName ?? null);
       this.adopt(remote);
       this.opts.onDoc(remote.doc);
     } catch (error) {

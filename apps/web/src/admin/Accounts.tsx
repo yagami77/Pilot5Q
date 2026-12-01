@@ -4,7 +4,9 @@
  * - Session locale : comptes stockés dans ce navigateur (liste, ajout, changement de mot de
  *   passe), sans protection réelle.
  * - Session ouverte sur le serveur : le compte du responsable connecté, et le changement de son
- *   mot de passe (ancien + nouveau saisi deux fois, `POST /api/auth/password`).
+ *   mot de passe (ancien + nouveau saisi deux fois, en deux requêtes : `POST
+ *   /api/auth/password/verify` puis `/api/auth/password`) ; pour un administrateur, la carte
+ *   « Comptes » (`ServerAccounts.tsx`).
  */
 import { KeyRound, ShieldCheck, UserPlus } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
@@ -14,6 +16,7 @@ import type { ResponsableAccount } from "@/auth/provider";
 import { useToast } from "@/components/Toast";
 import { Avatar, Button, Card, Chip } from "@/components/ui";
 
+import { AdminAccountsCard } from "./ServerAccounts";
 import { Field, Input, frDateTime } from "./ui";
 
 /** Compte du responsable connecté au serveur : changement de mot de passe. */
@@ -34,6 +37,8 @@ function ServerAccountCard() {
       return setError("Le nouveau mot de passe doit compter au moins 12 caractères.");
     if (next !== confirm)
       return setError("Les deux saisies du nouveau mot de passe ne sont pas identiques.");
+    if (next === current)
+      return setError("Le nouveau mot de passe doit être différent de l'ancien.");
     setBusy(true);
     try {
       await provider.changePassword(session.username, next, current);
@@ -121,7 +126,14 @@ function ServerAccountCard() {
 
 export function AccountsCard() {
   const server = useServerSession();
-  return server ? <ServerAccountCard /> : <LocalAccountsCard />;
+  const { session } = useAuth();
+  if (!server) return <LocalAccountsCard />;
+  return (
+    <>
+      <ServerAccountCard />
+      {session?.role === "responsable" && session.admin ? <AdminAccountsCard /> : null}
+    </>
+  );
 }
 
 function LocalAccountsCard() {

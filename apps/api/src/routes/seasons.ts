@@ -16,7 +16,11 @@ interface SeasonRow {
   version: number;
   updated_at: string;
   updated_by: string | null;
+  /** Nom affiché de l'auteur de la dernière écriture (null : compte supprimé ou inconnu). */
+  updated_by_name: string | null;
 }
+
+const UPDATER = "(SELECT display_name FROM users WHERE id = seasons.updated_by) AS updated_by_name";
 
 /** Identifiant de saison : « 2026-2027 » (ou tout identifiant simple, pour les essais). */
 const SEASON_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/;
@@ -32,7 +36,7 @@ export const seasons = new Hono<AppEnv>();
 seasons.get("/", async (c) => {
   await requireResponsable(c);
   const { results } = await c.env.DB.prepare(
-    "SELECT id, version, updated_at, updated_by FROM seasons ORDER BY id DESC",
+    `SELECT id, version, updated_at, updated_by, ${UPDATER} FROM seasons ORDER BY id DESC`,
   ).all<Omit<SeasonRow, "doc">>();
   return c.json({
     seasons: results.map((row) => ({
@@ -40,6 +44,7 @@ seasons.get("/", async (c) => {
       version: row.version,
       updatedAt: row.updated_at,
       updatedBy: row.updated_by,
+      updatedByName: row.updated_by_name,
     })),
   });
 });
@@ -69,7 +74,7 @@ seasons.delete("/:id", async (c) => {
 seasons.get("/:id", async (c) => {
   await requireResponsable(c);
   const row = await c.env.DB.prepare(
-    "SELECT id, doc, version, updated_at, updated_by FROM seasons WHERE id = ?1",
+    `SELECT id, doc, version, updated_at, updated_by, ${UPDATER} FROM seasons WHERE id = ?1`,
   )
     .bind(seasonId(c.req.param("id")))
     .first<SeasonRow>();
@@ -80,6 +85,7 @@ seasons.get("/:id", async (c) => {
     version: row.version,
     updatedAt: row.updated_at,
     updatedBy: row.updated_by,
+    updatedByName: row.updated_by_name,
   });
   return c.body(`${head.slice(0, -1)},"doc":${row.doc}}`, 200, {
     "Content-Type": "application/json; charset=UTF-8",
@@ -122,15 +128,27 @@ seasons.put("/:id", async (c) => {
           .run();
   if (result.meta.changes !== 1) {
     const current = await db
-      .prepare("SELECT version FROM seasons WHERE id = ?1")
+      .prepare(`SELECT version, updated_at, ${UPDATER} FROM seasons WHERE id = ?1`)
       .bind(id)
-      .first<{ version: number }>();
+      .first<{ version: number; updated_at: string; updated_by_name: string | null }>();
     throw new ApiError(
       409,
       "version_conflict",
-      "La saison a été modifiée depuis votre dernière lecture : rechargez-la avant d'enregistrer.",
-      { currentVersion: current?.version ?? 0 },
+      current?.updated_by_name
+        ? `La saison a été modifiée par ${current.updated_by_name} depuis votre dernière lecture : rechargez-la avant d'enregistrer.`
+        : "La saison a été modifiée depuis votre dernière lecture : rechargez-la avant d'enregistrer.",
+      {
+        currentVersion: current?.version ?? 0,
+        updatedAt: current?.updated_at ?? null,
+        updatedByName: current?.updated_by_name ?? null,
+      },
     );
   }
-  return c.json({ id, version: version + 1, updatedAt: now, updatedBy: session.user.id });
+  return c.json({
+    id,
+    version: version + 1,
+    updatedAt: now,
+    updatedBy: session.user.id,
+    updatedByName: session.user.name,
+  });
 });

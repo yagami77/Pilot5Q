@@ -55,6 +55,11 @@ export function timingSafeEqual(a: Uint8Array, b: Uint8Array): boolean {
   return diff === 0;
 }
 
+/** Comparaison à temps constant de deux textes de même longueur (empreintes hexadécimales). */
+export function sameText(a: string, b: string): boolean {
+  return timingSafeEqual(encoder.encode(a), encoder.encode(b));
+}
+
 /** Nombre d'itérations à utiliser pour un nouveau secret, d'après la configuration. */
 export function configuredIterations(value: string | undefined): number {
   const n = Number(value);

@@ -253,7 +253,7 @@ function Dialog({
 
 /* ---------- Champs ---------- */
 
-function TextField({
+export function TextField({
   label,
   icon: Icon,
   error,
@@ -293,7 +293,7 @@ function TextField({
   );
 }
 
-function ErrorLine({ message, nonce }: { message: string; nonce: number }) {
+export function ErrorLine({ message, nonce }: { message: string; nonce: number }) {
   return (
     <AnimatePresence initial={false}>
       {message ? (
@@ -313,7 +313,7 @@ function ErrorLine({ message, nonce }: { message: string; nonce: number }) {
   );
 }
 
-function Submit({ pending, children }: { pending: boolean; children: React.ReactNode }) {
+export function Submit({ pending, children }: { pending: boolean; children: React.ReactNode }) {
   return (
     <Button
       type="submit"

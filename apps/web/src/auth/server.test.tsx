@@ -93,9 +93,14 @@ class FakeAuthApi implements ApiClient {
       };
       return this.me() as T;
     }
-    if (path === "/auth/password") {
+    if (path === "/auth/password/verify") {
       if (b.currentPassword !== "le bon mot de passe")
         throw new ApiError(401, "invalid_credentials", "Mot de passe actuel incorrect.");
+      return { token: "jeton-de-changement", expiresAt: "" } as T;
+    }
+    if (path === "/auth/password") {
+      if (b.token !== "jeton-de-changement")
+        throw new ApiError(403, "password_grant_invalid", "Vérification expirée.");
       return { ok: true } as T;
     }
     if (path === "/tournaments")
@@ -115,6 +120,9 @@ class FakeAuthApi implements ApiClient {
     await Promise.resolve();
     this.enter("DELETE", path);
     return { ok: true } as T;
+  }
+  patch<T>(): Promise<T> {
+    return Promise.reject(new Error("inutilisé"));
   }
   paths(prefix: string) {
     return this.calls.filter((c) => c.path.startsWith(prefix)).map((c) => `${c.method} ${c.path}`);
@@ -280,14 +288,23 @@ describe("fournisseur d'authentification du serveur", () => {
     );
   });
 
-  it("changement de mot de passe : le refus du serveur remonte tel quel", async () => {
-    const auth = new ServerAuthProvider(new FakeAuthApi(), memorySessionCache());
+  it("changement de mot de passe en deux requêtes ; le refus du serveur remonte tel quel", async () => {
+    const api = new FakeAuthApi();
+    const auth = new ServerAuthProvider(api, memorySessionCache());
     await expect(auth.changePassword("a.casal", "nouveau mot de passe", "faux")).rejects.toThrow(
       "Mot de passe actuel incorrect.",
     );
+    expect(api.paths("/auth/password")).toEqual(["POST /auth/password/verify"]);
     await expect(
       auth.changePassword("a.casal", "nouveau mot de passe", "le bon mot de passe"),
     ).resolves.toBeUndefined();
+    expect(api.paths("/auth/password").slice(1)).toEqual([
+      "POST /auth/password/verify",
+      "POST /auth/password",
+    ]);
+    const last = api.calls.at(-1)?.body as Record<string, unknown>;
+    // Le nouveau mot de passe part avec le jeton, sans l'ancien.
+    expect(last).toEqual({ token: "jeton-de-changement", newPassword: "nouveau mot de passe" });
   });
 });
 
