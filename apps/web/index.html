@@ -5,6 +5,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="light" />
     <title>Pilot5Q</title>
+    <script>
+      // Une seule adresse, donc une seule session : www.pilot5q.com renvoie vers pilot5q.com.
+      if (location.hostname.startsWith("www."))
+        location.replace(location.href.replace("//www.", "//"));
+    </script>
     <link rel="icon" type="image/png" href="%BASE_URL%favicon.png" />
     <link rel="apple-touch-icon" href="%BASE_URL%apple-touch-icon.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
