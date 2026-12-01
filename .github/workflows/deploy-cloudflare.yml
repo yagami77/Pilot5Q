@@ -1,0 +1,79 @@
+name: Deploy Cloudflare
+
+# Serveur partagé : un Worker Cloudflare (site statique + API /api/*) et sa base D1, servis sur
+# pilot5q.com. Voir docs/SERVEUR.md. GitHub Pages (deploy-pages.yml) reste l'environnement de
+# recette.
+#
+# Un seul secret à fournir (Settings → Secrets and variables → Actions) : CLOUDFLARE_API_TOKEN.
+# Le compte, la base D1 et le domaine sont dans apps/api/wrangler.jsonc (ce ne sont pas des
+# secrets). Tant que le secret manque, ce workflow se termine en succès sans rien déployer.
+
+on:
+  push:
+    branches:
+      - main
+      - "claude/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Un seul déploiement à la fois ; on laisse finir celui en cours.
+concurrency:
+  group: cloudflare
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Worker + D1
+    runs-on: ubuntu-latest
+    steps:
+      - name: Secret Cloudflare présent ?
+        id: secret
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "::notice title=Déploiement Cloudflare::secret absent, déploiement ignoré"
+            echo "secret absent, déploiement ignoré (CLOUDFLARE_API_TOKEN)" >> "$GITHUB_STEP_SUMMARY"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.secret.outputs.ready == 'true'
+
+      - uses: pnpm/action-setup@v4
+        if: steps.secret.outputs.ready == 'true'
+
+      - uses: actions/setup-node@v4
+        if: steps.secret.outputs.ready == 'true'
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Installation des dépendances
+        if: steps.secret.outputs.ready == 'true'
+        run: pnpm install --frozen-lockfile
+
+      # Le domaine sert le site à la racine.
+      - name: Build du site (base /)
+        if: steps.secret.outputs.ready == 'true'
+        run: pnpm --filter @pilot5q/web build
+        env:
+          BASE_PATH: /
+
+      - name: Migrations D1 (base distante)
+        if: steps.secret.outputs.ready == 'true'
+        working-directory: apps/api
+        run: pnpm exec wrangler d1 migrations apply DB --remote
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+
+      - name: Déploiement du Worker
+        if: steps.secret.outputs.ready == 'true'
+        working-directory: apps/api
+        run: pnpm exec wrangler deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
