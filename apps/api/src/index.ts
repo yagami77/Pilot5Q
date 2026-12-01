@@ -10,6 +10,7 @@ import { Hono } from "hono";
 
 import { ApiError, errorBody } from "./errors";
 import { auth } from "./routes/auth";
+import { backup } from "./routes/backup";
 import { publicRoutes } from "./routes/public";
 import { seasons } from "./routes/seasons";
 import { setup } from "./routes/setup";
@@ -47,6 +48,7 @@ api.route("/seasons", seasons);
 api.route("/tournaments", tournaments);
 api.route("/users", users);
 api.route("/invitations", invitations);
+api.route("/backup", backup);
 api.route("/public", publicRoutes);
 
 const app = new Hono<AppEnv>();

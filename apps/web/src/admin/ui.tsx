@@ -186,9 +186,14 @@ export function MailBody({ text, className }: { text: string; className?: string
   );
 }
 
-/** Télécharge un fichier texte (CSV, TXT). */
-export function downloadText(name: string, text: string, type = "text/csv;charset=utf-8"): void {
-  const blob = new Blob(["﻿", text], { type });
+/** Télécharge un fichier texte (CSV, TXT) ; `bom` : marque UTF-8 en tête (pour Excel). */
+export function downloadText(
+  name: string,
+  text: string,
+  type = "text/csv;charset=utf-8",
+  bom = true,
+): void {
+  const blob = new Blob(bom ? ["\uFEFF", text] : [text], { type });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;

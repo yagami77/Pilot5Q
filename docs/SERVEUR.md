@@ -19,7 +19,7 @@ continue hors ligne. Voir « Modes », « Synchronisation du journal » et « R�
   sont pas des secrets). Deux secrets, jamais dans le dépôt : le jeton d'API du déploiement (dans
   GitHub) et le code de première mise en service `SETUP_CODE` (secret du Worker).
 
-## Schéma (`migrations/0001_init.sql` à `0003_accounts.sql`)
+## Schéma (`migrations/0001_init.sql` à `0004_snapshots.sql`)
 
 | Table               | Contenu                                                                                                                                                                                                                                                            |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -33,6 +33,7 @@ continue hors ligne. Voir « Modes », « Synchronisation du journal » et « R�
 | `tournament_states` | État du tournoi à la tête du journal (résultat du rejeu), pour ne pas tout rejouer à chaque score. Se reconstruit depuis le journal.                                                                                                                               |
 | `journal_ops`       | Trace de chaque opération : qui, quand, séquence de base, troncature, nombre d'événements ajoutés et retirés, révision obtenue (`rev`), identifiant donné par le poste (`op_id`). Les événements retirés par une annulation y sont conservés.                      |
 | `auth_attempts`     | Compteurs d'essais de connexion ratés (fenêtre glissante).                                                                                                                                                                                                         |
+| `snapshots`         | Instantanés automatiques d'une saison à chaque clôture d'étape (ou annulation de clôture) : documents avant et après, date, auteur, étapes concernées. 20 derniers par saison.                                                                                     |
 
 ## Routes
 
@@ -70,6 +71,9 @@ Réponses en JSON. Erreurs : `{ "error": { "code", "message", "details"? } }`, m
 | `POST /api/tournaments/:id/journal`                  | voir « Droits »            | Opération atomique `{ baseSeq, baseRev?, truncateTo?, events[], opId? }`.                                                                                                              |
 | `GET /api/public/tournaments/:id/tn.json`            | public                     | Tournoi au format de l'application 5 Quilles (`toLiveJson`). Cache 15 s, `ETag`.                                                                                                       |
 | `GET /api/public/ranking.json`                       | public                     | Classement glissant (`appRanking`) de la saison courante, ou `?season=`. Cache 5 min, `ETag`. 404 `ranking_unavailable` s'il n'y en a pas.                                             |
+| `GET /api/backup`                                    | administrateur             | Sauvegarde datée (fichier JSON) : saisons, tournois et journaux complets. Voir « Sauvegardes et restauration ».                                                                        |
+| `GET /api/seasons/:id/snapshots`                     | responsable                | Instantanés de la saison, sans les documents : `{ snapshots: [{ id, takenAt, reason, stages, versionBefore, versionAfter, hasBefore, author }] }`.                                     |
+| `GET /api/seasons/:id/snapshots/:n`                  | responsable                | Un instantané complet : `{ …, before, after }` (documents de saison).                                                                                                                  |
 
 **Opération de journal.** Elle retire les événements de séquence > `truncateTo` (annulation),
 puis ajoute `events`, en une seule transaction. Elle est refusée :
@@ -412,6 +416,49 @@ conflit : le serveur nomme l'opération déjà passée (`ops`), elle n'est ni re
 - Coûts non mesurés sur Cloudflare : la mise en service, la connexion, l'acceptation d'un lien et
   chacune des deux requêtes du changement de mot de passe (un hachage chacune, environ 6 ms d'après
   le banc), et le rejeu complet d'une annulation (voir « Mesure »).
+
+## Sauvegardes et restauration
+
+Trois filets, du plus simple au plus complet.
+
+1. **« Télécharger une sauvegarde »** (Paramètres, carte « Sauvegarde », administrateur) :
+   `GET /api/backup` rend un fichier `pilot5q-sauvegarde-AAAA-MM-JJTHHhMM.json` avec les comptes
+   des responsables (sans aucun secret), toutes les saisons (documents complets, version, date et
+   auteur de la dernière écriture), chaque tournoi (fiche et journal complet, événement par
+   événement) et la liste des instantanés. Ni hachage de mot de passe ou de code, ni jeton (session,
+   invitation) ; les seuls emails sont ceux que contiennent les documents eux-mêmes (base joueurs,
+   accès du DJ). À faire au moins avant et après chaque TN, et à garder hors du serveur.
+2. **Instantanés automatiques** (table `snapshots`) : à chaque écriture de la saison qui ajoute une
+   clôture d'étape (ou qui en annule une), le serveur garde, dans la même transaction, le document
+   d'avant (copié par la base) et celui d'après, avec la date et l'auteur. Les 20 derniers de
+   chaque saison sont conservés ; ils survivent à la suppression de la saison. Ils se lisent par
+   `GET /api/seasons/:id/snapshots` puis `…/snapshots/:n` (pas encore d'écran dans l'interface).
+   Le document d'avant n'est omis que si les deux ensemble dépasseraient 2 Mo (taille d'une ligne
+   D1).
+3. **Retour arrière de la base D1** (« Time Travel » de Cloudflare, toujours actif) : la base
+   `pilot5q` peut être ramenée à n'importe quelle minute des derniers jours (7 jours sur l'offre
+   gratuite, 30 sur l'offre payante, selon la documentation de Cloudflare). C'est TOUTE la base qui
+   revient en arrière (comptes, saisons, tournois, sessions), pas une saison seule. Commande, sur un
+   poste autorisé, avec le jeton d'API (jamais depuis une session d'agent) :
+
+   ```sh
+   pnpm --filter @pilot5q/api exec wrangler d1 time-travel info pilot5q   # point de restauration actuel
+   pnpm --filter @pilot5q/api exec wrangler d1 time-travel restore pilot5q --timestamp=2027-01-17T20:00:00Z
+   ```
+
+**La restauration reste une opération manuelle**, et rien de ce qui précède ne l'automatise :
+
+- revenir sur une saison seule : relire l'instantané (ou la saison de la sauvegarde), puis
+  l'enregistrer à la place de la saison courante par `PUT /api/seasons/:id` avec la version
+  courante (depuis la console du navigateur, connecté en responsable) ; les autres appareils la
+  rechargent d'eux-mêmes ;
+- reconstruire un tournoi depuis la sauvegarde : `POST /api/tournaments` avec son identifiant et
+  ses événements (un nouveau code de DJ est tiré ; l'auteur de chaque événement n'est pas repris) ;
+- tout perdu (base supprimée) : migrations sur une base neuve, mise en service ou script
+  d'amorçage, puis saisons et tournois comme ci-dessus. Les comptes des autres responsables sont à
+  réinviter (la sauvegarde ne contient pas leurs mots de passe, par construction).
+
+Aucun de ces gestes n'a été essayé en production.
 
 ## Parcours de bout en bout
 

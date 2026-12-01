@@ -18,6 +18,7 @@ import { Button, Card, PageHead } from "@/components/ui";
 import { useTournament } from "@/store/tournament";
 
 import { AccountsCard } from "./Accounts";
+import { BackupCard } from "./BackupCard";
 import { hourText } from "./convocations";
 import { purgeSeasonData, seasonTournamentIds } from "./reset";
 import { useSeason, useSeasonDoc } from "./store";
@@ -38,7 +39,7 @@ export function Settings() {
   const { update, destroy } = useSeason();
   const toast = useToast();
   const navigate = useNavigate();
-  const { provider } = useAuth();
+  const { provider, session } = useAuth();
   const server = useServerSession();
   const cockpit = useTournament();
   const [purging, setPurging] = useState(false);
@@ -327,6 +328,7 @@ export function Settings() {
         </Card>
       </div>
       <AccountsCard />
+      {server && session?.role === "responsable" && session.admin ? <BackupCard /> : null}
       <Card
         title="Zone sensible"
         className="border-alert-soft mt-4"
