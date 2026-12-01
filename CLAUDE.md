@@ -24,6 +24,10 @@ billard 5-Quilles (FFB). Interface en français.
   `idb-keyval` pour la persistance locale. Les tokens de design sont dans `src/index.css` (`@theme`).
   L'app importe `@pilot5q/domain` **directement depuis ses sources** (alias Vite + `paths` TS) :
   pas besoin de builder le domaine pour `dev`, `test` ou `typecheck`.
+- `apps/api` (`@pilot5q/api`) : serveur partagé, un Worker Cloudflare (Hono) qui sert le site et
+  l'API `/api/*`, avec une base D1 (migrations SQL dans `migrations/`). Il importe le domaine
+  depuis ses sources. Architecture, routes, droits et mesures : `docs/SERVEUR.md`. L'interface
+  n'appelle pas encore cette API. Tests dans workerd (`@cloudflare/vitest-plugin`, Vitest 4).
 
 ## Conventions
 
@@ -50,6 +54,8 @@ pnpm --filter @pilot5q/domain test        # tests du moteur
 pnpm --filter @pilot5q/domain test:watch
 pnpm --filter @pilot5q/web test           # tests de l'interface
 pnpm --filter @pilot5q/web build          # BASE_PATH=/Pilot5Q/ en CI (GitHub Pages)
+pnpm --filter @pilot5q/api test           # tests du serveur (workerd + D1 locale)
+pnpm dev:api                              # serveur local (après un build de apps/web)
 ```
 
 ## CI / déploiement
@@ -57,4 +63,8 @@ pnpm --filter @pilot5q/web build          # BASE_PATH=/Pilot5Q/ en CI (GitHub Pa
 - `.github/workflows/ci.yml` : lint, typecheck, test, build sur chaque push et pull request.
 - `.github/workflows/deploy-pages.yml` : push sur `main` ou `claude/**` → build de `apps/web` avec
   `BASE_PATH=/Pilot5Q/` → GitHub Pages. `scripts/postbuild.mjs` copie `index.html` en `404.html`.
+- `.github/workflows/deploy-cloudflare.yml` : push sur `main` ou `claude/**` → build de `apps/web`
+  avec `BASE_PATH=/` → migrations D1 → `wrangler deploy` (pilot5q.com). Sans le secret
+  `CLOUDFLARE_API_TOKEN`, il se termine en succès sans rien déployer. Ne pas lancer
+  `wrangler deploy` ni `--remote` depuis une session d'agent : le déploiement passe par ce workflow.
 - `pnpm-lock.yaml` est versionné ; CI installe avec `--frozen-lockfile`.
