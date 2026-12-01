@@ -17,6 +17,8 @@ import type {
 } from "@pilot5q/domain";
 import { del, get, set } from "idb-keyval";
 
+import { storageKey } from "@/lib/storageScope";
+
 /**
  * Liste de contrôle de la clôture : date (ISO 8601) à laquelle chaque étape a été faite dans ce
  * navigateur (PDF du classement glissant, `RANKING.json`, PDF récapitulatif, message au
@@ -60,12 +62,12 @@ export interface SeasonDocument {
   updatedAt: string;
 }
 
-const CURRENT_KEY = "pilot5q:season:current";
-export const seasonKey = (id: SeasonId) => `pilot5q:season:${id}`;
+const currentKey = () => storageKey("season:current");
+export const seasonKey = (id: SeasonId) => storageKey(`season:${id}`);
 
 export async function loadCurrentSeasonId(): Promise<SeasonId | null> {
   try {
-    return (await get<SeasonId>(CURRENT_KEY)) ?? null;
+    return (await get<SeasonId>(currentKey())) ?? null;
   } catch {
     return null;
   }
@@ -73,8 +75,8 @@ export async function loadCurrentSeasonId(): Promise<SeasonId | null> {
 
 export async function saveCurrentSeasonId(id: SeasonId | null): Promise<void> {
   try {
-    if (id === null) await del(CURRENT_KEY);
-    else await set(CURRENT_KEY, id);
+    if (id === null) await del(currentKey());
+    else await set(currentKey(), id);
   } catch {
     /* stockage indisponible : on continue en mémoire */
   }

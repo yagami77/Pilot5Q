@@ -9,6 +9,8 @@
 import { get, set } from "idb-keyval";
 import { useCallback, useEffect, useState } from "react";
 
+import { storageKey } from "./storageScope";
+
 /** Validation explicite : empreinte de ce qui a été validé (voir `lib/jeudiValidation`). */
 export interface Validation {
   signature: string;
@@ -40,7 +42,7 @@ export const emptyMeta = (): DjMeta => ({
   info: { text: "", subject: "", updatedAt: null },
 });
 
-export const djMetaKey = (tournamentId: string) => `pilot5q:dj:${tournamentId}`;
+export const djMetaKey = (tournamentId: string) => storageKey(`dj:${tournamentId}`);
 const CHANNEL = "pilot5q";
 
 const cache = new Map<string, DjMeta>();

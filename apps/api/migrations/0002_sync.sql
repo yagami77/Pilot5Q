@@ -11,6 +11,10 @@ SET rev = (
   WHERE o.tournament_id = journal_ops.tournament_id AND o.id <= journal_ops.id
 );
 
+-- Identifiant donné à l'opération par le poste qui l'envoie : si la réponse se perd en route, le
+-- poste le retrouve à la lecture suivante et sait que son opération a bien été appliquée.
+ALTER TABLE journal_ops ADD COLUMN op_id TEXT;
+
 CREATE INDEX journal_ops_tournament_rev ON journal_ops (tournament_id, rev);
 
 -- Clôture de l'étape par le responsable (points attribués) : à partir de cette date, le directeur

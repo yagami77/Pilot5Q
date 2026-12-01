@@ -11,6 +11,8 @@
 import { get, set } from "idb-keyval";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
+import { storageKey } from "./storageScope";
+
 export type NotificationKind = "forfait" | "inscription" | "info" | "billards";
 
 export interface Notification {
@@ -32,7 +34,8 @@ export type DjNotification = Notification;
 export type NotificationInput = Omit<Notification, "id" | "at" | "read"> &
   Partial<Pick<Notification, "id" | "at" | "read">>;
 
-export const notificationsKey = (tournamentId: string) => `pilot5q:notifications:${tournamentId}`;
+export const notificationsKey = (tournamentId: string) =>
+  storageKey(`notifications:${tournamentId}`);
 const CHANNEL = "pilot5q";
 const PING_KEY = "pilot5q:notifications:ping";
 

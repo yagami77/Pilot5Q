@@ -10,6 +10,8 @@
 import { del, get, set } from "idb-keyval";
 import { useCallback, useEffect, useState } from "react";
 
+import { storageKey } from "@/lib/storageScope";
+
 /** Taille maximale d'une pièce jointe téléversée. */
 export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 
@@ -25,8 +27,8 @@ export interface Attachment {
   addedAt: string;
 }
 
-const listKey = (stageId: string) => `pilot5q:attachments:${stageId}`;
-const blobKey = (id: string) => `pilot5q:attachment:${id}`;
+const listKey = (stageId: string) => storageKey(`attachments:${stageId}`);
+const blobKey = (id: string) => storageKey(`attachment:${id}`);
 
 /** Motif du refus d'un fichier, ou null s'il est accepté. */
 export function attachmentError(file: { name: string; type: string; size: number }): string | null {

@@ -256,6 +256,36 @@ describe("lecture du journal : annulation faite ailleurs", () => {
     expect((await read(admin, "after=0&rev=abc")).status).toBe(400);
   });
 
+  it("une opération identifiée se retrouve à la lecture (réponse perdue en route)", async () => {
+    const first = await operate(dj, {
+      baseSeq: base(),
+      events: [score("P1-M1")],
+      opId: "op-aaaaaaaa",
+    });
+    await operate(admin, { baseSeq: base() + 1, events: [score("P1-M2")] });
+    await operate(dj, { baseSeq: base() + 2, events: [score("P1-M3")], opId: "op-bbbbbbbb" });
+    const all = await call<{ ops: string[] }>(
+      "GET",
+      `/api/tournaments/${tournament.id}/journal?after=${base()}&rev=1`,
+      { session: dj },
+    );
+    expect(all.body.ops).toEqual(["op-aaaaaaaa", "op-bbbbbbbb"]);
+    const later = await call<{ ops: string[] }>(
+      "GET",
+      `/api/tournaments/${tournament.id}/journal?after=${base() + 1}&rev=${first.body.rev}`,
+      { session: dj },
+    );
+    expect(later.body.ops).toEqual(["op-bbbbbbbb"]);
+    const without = await call<{ ops: string[] }>(
+      "GET",
+      `/api/tournaments/${tournament.id}/journal?after=0`,
+      { session: dj },
+    );
+    expect(without.body.ops).toEqual([]);
+    const bad = await operate(dj, { baseSeq: base() + 3, events: [score("P1-M4")], opId: "x" });
+    expect(bad.status).toBe(400);
+  });
+
   it("chaque opération porte sa révision dans la trace", async () => {
     await operate(dj, { baseSeq: base(), events: [score("P1-M1")] });
     await operate(dj, { baseSeq: base() + 1, truncateTo: base(), events: [] });

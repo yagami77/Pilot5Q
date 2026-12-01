@@ -1,9 +1,14 @@
-/** Persistance locale du journal d'événements (IndexedDB via idb-keyval). */
+/**
+ * Persistance locale du journal d'événements (IndexedDB via idb-keyval). Les clés dépendent de la
+ * portée du stockage (`lib/storageScope.ts`) : navigateur seul, ou copie d'une session serveur.
+ */
 import type { TournamentEvent } from "@pilot5q/domain";
 import { del, get, set } from "idb-keyval";
 
-const CURRENT_KEY = "pilot5q:current";
-export const eventsKey = (tournamentId: string) => `pilot5q:events:${tournamentId}`;
+import { storageKey } from "@/lib/storageScope";
+
+const currentKey = () => storageKey("current");
+export const eventsKey = (tournamentId: string) => storageKey(`events:${tournamentId}`);
 
 export interface TournamentSummary {
   id: string;
@@ -12,11 +17,11 @@ export interface TournamentSummary {
   updatedAt: string;
 }
 
-const INDEX_KEY = "pilot5q:index";
+const indexKey = () => storageKey("index");
 
 export async function loadCurrentId(): Promise<string | null> {
   try {
-    return (await get<string>(CURRENT_KEY)) ?? null;
+    return (await get<string>(currentKey())) ?? null;
   } catch {
     return null;
   }
@@ -24,8 +29,8 @@ export async function loadCurrentId(): Promise<string | null> {
 
 export async function saveCurrentId(id: string | null): Promise<void> {
   try {
-    if (id === null) await del(CURRENT_KEY);
-    else await set(CURRENT_KEY, id);
+    if (id === null) await del(currentKey());
+    else await set(currentKey(), id);
   } catch {
     /* stockage indisponible (navigation privée) : on continue en mémoire */
   }
@@ -44,7 +49,7 @@ export async function saveEvents(id: string, events: TournamentEvent[]): Promise
 }
 
 /** Actions annulées, par groupe (une annulation = un groupe), pour « Rétablir ». */
-export const redoKey = (tournamentId: string) => `pilot5q:redo:${tournamentId}`;
+export const redoKey = (tournamentId: string) => storageKey(`redo:${tournamentId}`);
 
 export async function loadRedo(id: string): Promise<TournamentEvent[][]> {
   try {
@@ -65,7 +70,7 @@ export async function saveRedo(id: string, redo: TournamentEvent[][]): Promise<v
 
 export async function loadIndex(): Promise<TournamentSummary[]> {
   try {
-    return (await get<TournamentSummary[]>(INDEX_KEY)) ?? [];
+    return (await get<TournamentSummary[]>(indexKey())) ?? [];
   } catch {
     return [];
   }
@@ -74,7 +79,7 @@ export async function loadIndex(): Promise<TournamentSummary[]> {
 export async function upsertIndex(summary: TournamentSummary): Promise<void> {
   try {
     const list = (await loadIndex()).filter((s) => s.id !== summary.id);
-    await set(INDEX_KEY, [summary, ...list].slice(0, 20));
+    await set(indexKey(), [summary, ...list].slice(0, 20));
   } catch {
     /* ignoré */
   }
@@ -85,7 +90,7 @@ export async function removeTournament(id: string): Promise<void> {
     await del(eventsKey(id));
     await del(redoKey(id));
     const list = (await loadIndex()).filter((s) => s.id !== id);
-    await set(INDEX_KEY, list);
+    await set(indexKey(), list);
   } catch {
     /* ignoré */
   }

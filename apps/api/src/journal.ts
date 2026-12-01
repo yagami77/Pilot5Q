@@ -71,7 +71,14 @@ export interface JournalOperation {
   baseRev?: number;
   truncateTo?: number;
   events: TournamentEvent[];
+  /**
+   * Identifiant donné par le poste (facultatif) : la lecture du journal le renvoie, pour qu'un
+   * poste dont la réponse s'est perdue sache que son opération est passée.
+   */
+  opId?: string;
 }
+
+const OP_ID = /^[A-Za-z0-9_-]{8,64}$/;
 
 export interface OperationResult {
   headSeq: number;
@@ -151,13 +158,15 @@ const DJ_LOCKED_MESSAGE =
 
 /** Contrôle de forme du corps d'une opération (400 ou 422). */
 export function parseOperation(body: Record<string, unknown>): JournalOperation {
-  const { baseSeq, baseRev, truncateTo, events } = body;
+  const { baseSeq, baseRev, truncateTo, events, opId } = body;
   const isSeq = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 0;
   if (!isSeq(baseSeq)) throw badRequest("« baseSeq » doit être un entier positif ou nul.");
   if (baseRev !== undefined && !isSeq(baseRev))
     throw badRequest("« baseRev » doit être un entier positif ou nul.");
   if (truncateTo !== undefined && (!isSeq(truncateTo) || truncateTo > baseSeq))
     throw badRequest("« truncateTo » doit être un entier compris entre 0 et « baseSeq ».");
+  if (opId !== undefined && (typeof opId !== "string" || !OP_ID.test(opId)))
+    throw badRequest("« opId » doit être un identifiant de 8 à 64 caractères.");
   if (!Array.isArray(events)) throw badRequest("« events » doit être une liste d'événements.");
   if (events.length > MAX_EVENTS_PER_OPERATION)
     throw new ApiError(
@@ -170,6 +179,7 @@ export function parseOperation(body: Record<string, unknown>): JournalOperation 
     ...(baseRev !== undefined ? { baseRev } : {}),
     ...(truncateTo !== undefined ? { truncateTo } : {}),
     events: parseEvents(events),
+    ...(typeof opId === "string" ? { opId } : {}),
   };
 }
 
@@ -373,14 +383,14 @@ export async function applyOperation(
     db
       .prepare(
         `INSERT INTO journal_ops (tournament_id, user_id, role, at, base_seq, truncate_to, added,
-                                  removed, removed_events, head_seq, rev)
+                                  removed, removed_events, head_seq, rev, op_id)
          SELECT ?1, ?3, ?4, ?5, ?6, ?7, ?8, ?9,
            (SELECT CASE WHEN count(*) = 0 OR sum(length(payload)) > 1500000 THEN NULL
                    ELSE json_group_array(json_object('seq', seq, 'type', type, 'at', at,
                                                      'payload', json(payload))) END
             FROM (SELECT seq, type, at, payload FROM tournament_events
                   WHERE tournament_id = ?1 AND seq > ?10 ORDER BY seq)),
-           ?11, ?2 + 1
+           ?11, ?2 + 1, ?12
          WHERE ${guard}`,
       )
       .bind(
@@ -396,6 +406,7 @@ export async function applyOperation(
         removed,
         keepSeq,
         headSeq,
+        op.opId ?? null,
       ),
   ];
   if (removed > 0)

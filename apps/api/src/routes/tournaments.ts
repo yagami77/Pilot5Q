@@ -269,7 +269,7 @@ tournaments.get("/:id/journal", async (c) => {
   const knownRev = revParam === undefined ? null : Number(revParam);
   const db = c.env.DB;
   // Tête et événements sont lus dans la même transaction : ils décrivent le même journal.
-  const [headResult, eventsResult] = await db.batch<Record<string, unknown>>([
+  const [headResult, eventsResult, opsResult] = await db.batch<Record<string, unknown>>([
     db
       .prepare(
         `SELECT head_seq, rev, closure_status, dj_locked_at, ${START_SQL} AS start
@@ -282,6 +282,13 @@ tournaments.get("/:id/journal", async (c) => {
          WHERE tournament_id = ?1 AND seq > ${START_SQL} ORDER BY seq`,
       )
       .bind(id, requested, knownRev),
+    // Opérations passées depuis la révision connue du poste, pour celles qui portent un identifiant.
+    db
+      .prepare(
+        `SELECT op_id FROM journal_ops
+         WHERE tournament_id = ?1 AND rev > ?2 AND op_id IS NOT NULL ORDER BY rev`,
+      )
+      .bind(id, knownRev),
   ]);
   const head = headResult?.results[0];
   if (!head) throw new ApiError(404, "not_found", "Tournoi introuvable.");
@@ -302,6 +309,7 @@ tournaments.get("/:id/journal", async (c) => {
     // demandée : le poste doit alors oublier ce qu'il avait au-delà.
     after: Number(head.start),
     reset: Number(head.start) < requested,
+    ops: (opsResult?.results ?? []).map((o) => String(o.op_id)),
   });
   return c.body(`${meta.slice(0, -1)},"events":[${events}]}`, 200, {
     "Content-Type": "application/json; charset=UTF-8",
