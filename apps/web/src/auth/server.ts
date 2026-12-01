@@ -10,7 +10,7 @@
  *
  * Les messages d'erreur du serveur (essais trop nombreux, code expiré…) sont rendus tels quels.
  */
-import { api as defaultApi, ApiError, type ApiClient } from "@/server/api";
+import { api as defaultApi, ApiError, NetworkError, type ApiClient } from "@/server/api";
 import type { ServerDjAccess, ServerSession, ServerTournament } from "@/server/api";
 
 import { normalizeCode, normalizeEmail } from "./local";
@@ -91,6 +91,28 @@ export function memorySessionCache(): SessionCache {
 }
 
 const UNREACHABLE = "Serveur injoignable : vérifiez la connexion, puis réessayez.";
+
+/**
+ * Au démarrage, on n'attend pas longtemps un réseau qui ne répond pas (wifi saturé d'une salle,
+ * portail d'accès) : passé ce délai, l'appareil fait comme s'il était hors ligne.
+ */
+export const STARTUP_TIMEOUT_MS = 6000;
+
+function soon<T>(promise: Promise<T>, ms = STARTUP_TIMEOUT_MS): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new NetworkError()), ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error: unknown) => {
+        clearTimeout(timer);
+        reject(error instanceof Error ? error : new NetworkError());
+      },
+    );
+  });
+}
 
 function failure<S extends Session>(error: unknown): AuthResult<S> {
   if (error instanceof ApiError) {
@@ -180,7 +202,7 @@ export class ServerAuthProvider implements AuthProvider {
       return null;
     }
     try {
-      return await this.adopt(await this.api.get<ServerSession>("/auth/me"));
+      return await soon(this.api.get<ServerSession>("/auth/me").then((me) => this.adopt(me)));
     } catch (error) {
       if (error instanceof ApiError && error.status !== 429 && error.status < 500) {
         // Session absente, expirée ou retirée : l'appareil l'oublie.
@@ -246,7 +268,7 @@ export class ServerAuthProvider implements AuthProvider {
 
   async setupStatus(): Promise<SetupStatus | null> {
     try {
-      return await this.api.get<SetupStatus>("/setup/status");
+      return await soon(this.api.get<SetupStatus>("/setup/status"));
     } catch {
       return null;
     }
