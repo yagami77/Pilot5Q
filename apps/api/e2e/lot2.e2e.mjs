@@ -11,6 +11,8 @@
  *   (f) le DJ passe hors ligne, saisit 3 scores, ferme et rouvre la page, revient en ligne :
  *       les 3 scores arrivent chez le responsable ;
  *   (g) annulation côté DJ répercutée (puis rétablie) ;
+ *   (g') conflit réel entre les deux appareils (409 du serveur) : saisies rejouées par-dessus
+ *       celles de l'autre, puis même match saisi des deux côtés et saisie mise de côté ;
  *   (h) clôture par le DJ, écriture refusée, réouverture par le responsable.
  *
  * Lancement (depuis la racine du dépôt, après `pnpm install`) :
@@ -426,6 +428,75 @@ async function main() {
     await waitSync(dj, "Synchronisé");
     return "5 → 4 matchs chez le responsable après « Annuler », 5 de nouveau après « Rétablir »";
   });
+
+  await step(
+    "(g') conflit entre les deux appareils : saisies rejouées, puis mises de côté",
+    async () => {
+      const conflicts = [];
+      dj.on("response", (response) => {
+        if (response.status() === 409 && response.url().endsWith("/journal"))
+          conflicts.push(response.url());
+      });
+      const scoresOn = async (matchId) => {
+        const journal = await apiCall(resp, "GET", `/tournaments/${tournamentId}/journal?after=0`);
+        return journal.body.events.filter(
+          (e) =>
+            e.type === "score.entered" && e.payload.matchId === matchId && e.payload.sb !== null,
+        );
+      };
+      // 1. Le DJ, hors ligne, saisit le dernier match de la poule 1 ; pendant ce temps, le
+      //    responsable saisit un match de la poule 2. Au retour : 409, puis rejeu réussi.
+      await djContext.setOffline(true);
+      await openPoule(dj, 1);
+      await enterScore(dj, "P1-M6", 85, 100);
+      await closeDrawer(dj);
+      await waitSync(dj, "Hors ligne · 1 en attente");
+      await openPoule(resp, 2);
+      await enterScore(resp, "P2-M1", 100, 95);
+      await closeDrawer(resp);
+      await waitSync(resp, "Synchronisé");
+      await djContext.setOffline(false);
+      await pouleDone(resp, 1, 6).waitFor({ timeout: 30_000 });
+      await pouleDone(dj, 2, 1).waitFor({ timeout: 30_000 });
+      check(conflicts.length >= 1, "Aucun 409 : le conflit n'a pas eu lieu.");
+      check((await scoresOn("P1-M6")).length >= 1, "La saisie du DJ n'est pas sur le serveur.");
+      check((await scoresOn("P2-M1")).length >= 1, "La saisie du responsable a disparu.");
+      check(
+        (await syncBadge(dj).getAttribute("data-sync-parked")) === "0",
+        "Des saisies ont été mises de côté à tort.",
+      );
+      const rebased = conflicts.length;
+      // 2. Le même match saisi des deux côtés : la version du serveur est gardée, la saisie du DJ
+      //    est mise de côté, consultable, et ne disparaît que s'il l'écarte.
+      await djContext.setOffline(true);
+      await openPoule(dj, 2);
+      await enterScore(dj, "P2-M2", 80, 100);
+      await closeDrawer(dj);
+      await waitSync(dj, "Hors ligne · 1 en attente");
+      await openPoule(resp, 2);
+      await enterScore(resp, "P2-M2", 80, 100);
+      await closeDrawer(resp);
+      await waitSync(resp, "Synchronisé");
+      const before = (await scoresOn("P2-M2")).length;
+      await djContext.setOffline(false);
+      await waitSync(dj, "Saisies non envoyées", 30_000);
+      const panel = dj.getByRole("dialog", { name: "Synchronisation avec le serveur" });
+      await panel.getByText("Un même match a été saisi sur un autre appareil.").first().waitFor();
+      check(
+        (await scoresOn("P2-M2")).length === before,
+        "La saisie mise de côté a été envoyée au serveur.",
+      );
+      await panel.getByRole("button", { name: "Écarter" }).click();
+      await dj
+        .getByRole("alertdialog")
+        .getByRole("button", { name: "Écarter définitivement" })
+        .click();
+      await dj.keyboard.press("Escape");
+      await waitSync(dj, "Synchronisé");
+      await pouleDone(dj, 2, 2).waitFor({ timeout: 20_000 });
+      return `${rebased} conflit(s) 409 résolu(s) par rejeu (les deux saisies sont sur le serveur), puis saisie du même match mise de côté et écartée par le DJ`;
+    },
+  );
 
   await step(
     "(h) clôture par le DJ, écriture refusée, réouverture par le responsable",

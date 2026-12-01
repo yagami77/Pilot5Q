@@ -21,44 +21,44 @@ continue hors ligne. Voir « Modes », « Synchronisation du journal » et « R�
 
 ## Schéma (`migrations/0001_init.sql`, `0002_sync.sql`)
 
-| Table | Contenu |
-| --- | --- |
-| `users` | Comptes : rôle `responsable` ou `dj`, identifiant (ou email), nom affiché, mot de passe haché (PBKDF2-SHA256, sel par compte, itérations stockées). Un DJ n'a pas de mot de passe. |
-| `sessions` | SHA-256 du jeton (jamais le jeton), utilisateur, tournoi autorisé (null pour un responsable), expiration. |
-| `seasons` | Document JSON de la saison, `version` (verrou optimiste), date et auteur de la dernière écriture. |
-| `tournaments` | Saison, étape, nom, ville ; accès du DJ (email, code à 6 chiffres haché, expiration) ; tête du journal (`head_seq`), révision (`rev`), état de clôture ; `dj_locked_at` : clôture de l'étape par le responsable (le DJ ne fait plus que consulter). |
-| `tournament_events` | Journal : clé `(tournament_id, seq)`, type, `payload` JSON, horodatage `at`, auteur. |
-| `tournament_states` | État du tournoi à la tête du journal (résultat du rejeu), pour ne pas tout rejouer à chaque score. Se reconstruit depuis le journal. |
-| `journal_ops` | Trace de chaque opération : qui, quand, séquence de base, troncature, nombre d'événements ajoutés et retirés, révision obtenue (`rev`), identifiant donné par le poste (`op_id`). Les événements retirés par une annulation y sont conservés. |
-| `auth_attempts` | Compteurs d'essais de connexion ratés (fenêtre glissante). |
+| Table               | Contenu                                                                                                                                                                                                                                             |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `users`             | Comptes : rôle `responsable` ou `dj`, identifiant (ou email), nom affiché, mot de passe haché (PBKDF2-SHA256, sel par compte, itérations stockées). Un DJ n'a pas de mot de passe.                                                                  |
+| `sessions`          | SHA-256 du jeton (jamais le jeton), utilisateur, tournoi autorisé (null pour un responsable), expiration.                                                                                                                                           |
+| `seasons`           | Document JSON de la saison, `version` (verrou optimiste), date et auteur de la dernière écriture.                                                                                                                                                   |
+| `tournaments`       | Saison, étape, nom, ville ; accès du DJ (email, code à 6 chiffres haché, expiration) ; tête du journal (`head_seq`), révision (`rev`), état de clôture ; `dj_locked_at` : clôture de l'étape par le responsable (le DJ ne fait plus que consulter). |
+| `tournament_events` | Journal : clé `(tournament_id, seq)`, type, `payload` JSON, horodatage `at`, auteur.                                                                                                                                                                |
+| `tournament_states` | État du tournoi à la tête du journal (résultat du rejeu), pour ne pas tout rejouer à chaque score. Se reconstruit depuis le journal.                                                                                                                |
+| `journal_ops`       | Trace de chaque opération : qui, quand, séquence de base, troncature, nombre d'événements ajoutés et retirés, révision obtenue (`rev`), identifiant donné par le poste (`op_id`). Les événements retirés par une annulation y sont conservés.       |
+| `auth_attempts`     | Compteurs d'essais de connexion ratés (fenêtre glissante).                                                                                                                                                                                          |
 
 ## Routes
 
 Réponses en JSON. Erreurs : `{ "error": { "code", "message", "details"? } }`, message en français.
 
-| Route | Accès | Rôle |
-| --- | --- | --- |
-| `GET /api/health` | public | État du service et de la base. |
-| `GET /api/setup/status` | public | `{ needsSetup, available }` : vrai tant qu'aucun responsable n'existe ; `available` dit si le code de mise en service est posé. |
-| `POST /api/setup` | public, une seule fois | `{ code, login, displayName, password }` : crée le premier responsable et ouvre sa session. Voir « Première mise en service ». |
-| `POST /api/auth/login` | public | Responsable : `{ login, password }`. |
-| `POST /api/auth/dj` | public | DJ : `{ email, code, tournamentId? }`. Session limitée à UN tournoi. |
-| `POST /api/auth/logout`, `GET /api/auth/me` | session | Fermer / lire la session. |
-| `POST /api/auth/password` | responsable | `{ currentPassword, newPassword }` (12 caractères au moins). Ferme les autres sessions du compte. 5 essais ratés par quart d'heure. |
-| `GET /api/seasons` | responsable | Saisons enregistrées, la plus récente d'abord : `{ seasons: [{ id, version, updatedAt, updatedBy }] }`, sans les documents. |
-| `GET /api/seasons/:id` | responsable | `{ id, version, doc, updatedAt, updatedBy }`. |
-| `PUT /api/seasons/:id` | responsable | `{ version, doc }` ; `version` = version lue (0 pour créer). 409 `version_conflict` sinon. |
-| `DELETE /api/seasons/:id` | responsable | Supprime la saison et tout ce qui en dépend : ses tournois, leurs journaux, les accès et les sessions de leurs DJ. |
-| `GET /api/tournaments?seasonId=` | responsable | Tournois enregistrés (fiches, jamais le code du DJ). |
-| `POST /api/tournaments` | responsable | `{ id?, seasonId, stage, events[], dj: { email, name?, expiresAt? } }`. Crée le tournoi, son journal initial et l'accès du DJ. Le code à 6 chiffres n'apparaît que dans cette réponse. |
-| `GET /api/tournaments/:id` | responsable, DJ du tournoi | Fiche du tournoi. |
-| `POST /api/tournaments/:id/dj-access` | responsable | Nouveau code (code perdu, changement de DJ) ; l'ancien code et ses sessions tombent. |
-| `DELETE /api/tournaments/:id/dj-access` | responsable | « Retirer l'ouverture » : le code ne vaut plus, les sessions du DJ sont fermées. Le tournoi et son journal restent enregistrés. |
-| `POST /api/tournaments/:id/dj-lock` | responsable | `{ locked }` : clôture de l'étape (points attribués) ou annulation de cette clôture. Tant qu'elle vaut, le DJ lit son tournoi sans plus écrire (403 `tournament_closed`). |
-| `GET /api/tournaments/:id/journal?after=seq&rev=rev` | responsable, DJ du tournoi | `{ headSeq, rev, closureStatus, djLockedAt, after, reset, ops[], events[] }`. Voir « Lecture du journal ». |
-| `POST /api/tournaments/:id/journal` | voir « Droits » | Opération atomique `{ baseSeq, baseRev?, truncateTo?, events[], opId? }`. |
-| `GET /api/public/tournaments/:id/tn.json` | public | Tournoi au format de l'application 5 Quilles (`toLiveJson`). Cache 15 s, `ETag`. |
-| `GET /api/public/ranking.json` | public | Classement glissant (`appRanking`) de la saison courante, ou `?season=`. Cache 5 min, `ETag`. 404 `ranking_unavailable` s'il n'y en a pas. |
+| Route                                                | Accès                      | Rôle                                                                                                                                                                                   |
+| ---------------------------------------------------- | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/health`                                    | public                     | État du service et de la base.                                                                                                                                                         |
+| `GET /api/setup/status`                              | public                     | `{ needsSetup, available }` : vrai tant qu'aucun responsable n'existe ; `available` dit si le code de mise en service est posé.                                                        |
+| `POST /api/setup`                                    | public, une seule fois     | `{ code, login, displayName, password }` : crée le premier responsable et ouvre sa session. Voir « Première mise en service ».                                                         |
+| `POST /api/auth/login`                               | public                     | Responsable : `{ login, password }`.                                                                                                                                                   |
+| `POST /api/auth/dj`                                  | public                     | DJ : `{ email, code, tournamentId? }`. Session limitée à UN tournoi.                                                                                                                   |
+| `POST /api/auth/logout`, `GET /api/auth/me`          | session                    | Fermer / lire la session.                                                                                                                                                              |
+| `POST /api/auth/password`                            | responsable                | `{ currentPassword, newPassword }` (12 caractères au moins). Ferme les autres sessions du compte. 5 essais ratés par quart d'heure.                                                    |
+| `GET /api/seasons`                                   | responsable                | Saisons enregistrées, la plus récente d'abord : `{ seasons: [{ id, version, updatedAt, updatedBy }] }`, sans les documents.                                                            |
+| `GET /api/seasons/:id`                               | responsable                | `{ id, version, doc, updatedAt, updatedBy }`.                                                                                                                                          |
+| `PUT /api/seasons/:id`                               | responsable                | `{ version, doc }` ; `version` = version lue (0 pour créer). 409 `version_conflict` sinon.                                                                                             |
+| `DELETE /api/seasons/:id`                            | responsable                | Supprime la saison et tout ce qui en dépend : ses tournois, leurs journaux, les accès et les sessions de leurs DJ.                                                                     |
+| `GET /api/tournaments?seasonId=`                     | responsable                | Tournois enregistrés (fiches, jamais le code du DJ).                                                                                                                                   |
+| `POST /api/tournaments`                              | responsable                | `{ id?, seasonId, stage, events[], dj: { email, name?, expiresAt? } }`. Crée le tournoi, son journal initial et l'accès du DJ. Le code à 6 chiffres n'apparaît que dans cette réponse. |
+| `GET /api/tournaments/:id`                           | responsable, DJ du tournoi | Fiche du tournoi.                                                                                                                                                                      |
+| `POST /api/tournaments/:id/dj-access`                | responsable                | Nouveau code (code perdu, changement de DJ) ; l'ancien code et ses sessions tombent.                                                                                                   |
+| `DELETE /api/tournaments/:id/dj-access`              | responsable                | « Retirer l'ouverture » : le code ne vaut plus, les sessions du DJ sont fermées. Le tournoi et son journal restent enregistrés.                                                        |
+| `POST /api/tournaments/:id/dj-lock`                  | responsable                | `{ locked }` : clôture de l'étape (points attribués) ou annulation de cette clôture. Tant qu'elle vaut, le DJ lit son tournoi sans plus écrire (403 `tournament_closed`).              |
+| `GET /api/tournaments/:id/journal?after=seq&rev=rev` | responsable, DJ du tournoi | `{ headSeq, rev, closureStatus, djLockedAt, after, reset, ops[], events[] }`. Voir « Lecture du journal ».                                                                             |
+| `POST /api/tournaments/:id/journal`                  | voir « Droits »            | Opération atomique `{ baseSeq, baseRev?, truncateTo?, events[], opId? }`.                                                                                                              |
+| `GET /api/public/tournaments/:id/tn.json`            | public                     | Tournoi au format de l'application 5 Quilles (`toLiveJson`). Cache 15 s, `ETag`.                                                                                                       |
+| `GET /api/public/ranking.json`                       | public                     | Classement glissant (`appRanking`) de la saison courante, ou `?season=`. Cache 5 min, `ETag`. 404 `ranking_unavailable` s'il n'y en a pas.                                             |
 
 **Opération de journal.** Elle retire les événements de séquence > `truncateTo` (annulation),
 puis ajoute `events`, en une seule transaction. Elle est refusée :
@@ -210,7 +210,7 @@ sur votre machine, et n'envoie que le hachage et le sel.
      affiche le SQL ; le coller dans la console de la base `pilot5q` (tableau de bord Cloudflare,
      D1) ;
   2. avec wrangler : `CLOUDFLARE_API_TOKEN=… pnpm --filter @pilot5q/api seed:admin --login
-     <identifiant> --remote`, qui lance `wrangler d1 execute DB --remote --file <SQL>`.
+<identifiant> --remote`, qui lance `wrangler d1 execute DB --remote --file <SQL>`.
 
 Relancer le script sur un identifiant existant change son mot de passe et ferme ses sessions.
 
@@ -321,8 +321,9 @@ piloté par Playwright avec deux contextes de navigateur (le responsable et le D
 service du responsable ; (b) chargement de la démonstration sur le serveur ; (c) ouverture du TN 2
 au DJ et lecture du code ; (d) connexion du DJ ; (e) le DJ saisit des scores, le responsable les
 voit arriver sans recharger ; (f) le DJ passe hors ligne, saisit 3 scores, ferme et rouvre la
-page, revient en ligne, les 3 scores arrivent ; (g) annulation côté DJ répercutée ; (h) clôture
-par le DJ, écriture refusée, réouverture par le responsable.
+page, revient en ligne, les 3 scores arrivent ; (g) annulation côté DJ répercutée ; (g') conflit
+réel entre les deux appareils (409) : saisies rejouées, puis même match saisi des deux côtés et
+saisie mise de côté ; (h) clôture par le DJ, écriture refusée, réouverture par le responsable.
 
 ```sh
 pnpm --filter @pilot5q/web build
@@ -355,17 +356,17 @@ réel complet du TN 2 2026-2027 de Ronchin : **234 événements** (222 scores, 7
 phase…), 49 Ko de JSON. Le journal vient du test d'or du domaine ; un journal du cockpit compte
 quelques dizaines d'événements de plus (billards, arbitres).
 
-| Mesure | Résultat |
-| --- | --- |
-| `replay` complet, médiane sur 50 rejeux | **3,0 ms** (4 ms un par un, l'horloge de workerd ayant 1 ms de résolution) |
-| `replay` complet, premier appel dans un isolat (à froid) | 14 à 15 ms |
-| Ajout d'un score depuis l'état gardé (lire l'état, `reduce`, réécrire) | **0,20 ms** |
-| Ajout d'un score de bout en bout, **avant** (journal relu et rejoué) | 7,4 à 9,1 ms |
-| Ajout d'un score de bout en bout, **après** (état gardé) | 2,8 à 3,8 ms |
-| Annulation du dernier score puis ressaisie (rejeu complet) | 8,2 à 10,2 ms |
-| `tn.json` public : état gardé / rejeu complet / 304 | 1,6 à 1,8 ms / 8 à 8,6 ms / 0,7 à 0,9 ms |
-| PBKDF2-SHA256, une vérification : 25 000 / 50 000 / 100 000 itérations | 3 ms / 6 ms / 12 ms |
-| Connexion du responsable à 100 000 itérations | 14 ms |
+| Mesure                                                                 | Résultat                                                                   |
+| ---------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| `replay` complet, médiane sur 50 rejeux                                | **3,0 ms** (4 ms un par un, l'horloge de workerd ayant 1 ms de résolution) |
+| `replay` complet, premier appel dans un isolat (à froid)               | 14 à 15 ms                                                                 |
+| Ajout d'un score depuis l'état gardé (lire l'état, `reduce`, réécrire) | **0,20 ms**                                                                |
+| Ajout d'un score de bout en bout, **avant** (journal relu et rejoué)   | 7,4 à 9,1 ms                                                               |
+| Ajout d'un score de bout en bout, **après** (état gardé)               | 2,8 à 3,8 ms                                                               |
+| Annulation du dernier score puis ressaisie (rejeu complet)             | 8,2 à 10,2 ms                                                              |
+| `tn.json` public : état gardé / rejeu complet / 304                    | 1,6 à 1,8 ms / 8 à 8,6 ms / 0,7 à 0,9 ms                                   |
+| PBKDF2-SHA256, une vérification : 25 000 / 50 000 / 100 000 itérations | 3 ms / 6 ms / 12 ms                                                        |
+| Connexion du responsable à 100 000 itérations                          | 14 ms                                                                      |
 
 Les lignes « de bout en bout » sont du temps écoulé, allers-retours avec la base locale compris
 (une simple lecture de session prend déjà 0,5 à 0,8 ms) : le calcul n'en est qu'une partie.
