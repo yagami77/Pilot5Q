@@ -30,3 +30,7 @@ pnpm-debug.log*
 .cache/
 .eslintcache
 .vite/
+
+# Cloudflare (wrangler) : état local
+.wrangler/
+.dev.vars

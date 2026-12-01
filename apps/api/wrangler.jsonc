@@ -1,0 +1,51 @@
+// Configuration du Worker Cloudflare de Pilot5Q : un seul Worker sert le site statique
+// (`apps/web/dist`) et l'API sous `/api/*`, avec une base D1. Voir `docs/SERVEUR.md`.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "pilot5q",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  // Compte Cloudflare du projet. Ce n'est pas un secret : seul le jeton d'API en est un, et il
+  // ne vit que dans les secrets GitHub (`CLOUDFLARE_API_TOKEN`).
+  "account_id": "52fbd9fb5cccca00acbcff58248d3e50",
+  // Le site est servi sur son propre domaine, à la racine ; pas d'adresse *.workers.dev.
+  "workers_dev": false,
+  "routes": [
+    { "pattern": "pilot5q.com", "custom_domain": true },
+    { "pattern": "www.pilot5q.com", "custom_domain": true },
+  ],
+  // Pas de télémétrie d'usage envoyée à Cloudflare par wrangler.
+  "send_metrics": false,
+  // Le domaine est importé depuis ses sources, comme dans `apps/web` (pas de build préalable).
+  "alias": {
+    "@pilot5q/domain": "../../packages/domain/src/index.ts",
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "pilot5q",
+      // Base D1 de production (identifiant non secret). En local (wrangler dev, tests), la base
+      // est un fichier SQLite sous `.wrangler/` : cette valeur n'y donne accès à rien.
+      "database_id": "6bfcefaf-989e-44c6-a383-c329900328aa",
+      "migrations_dir": "migrations",
+    },
+  ],
+  "assets": {
+    "directory": "../web/dist",
+    // Routes de l'application (react-router) : toute adresse inconnue rend `index.html`.
+    "not_found_handling": "single-page-application",
+    // Seule l'API passe par le Worker ; le reste est servi directement depuis les fichiers.
+    "run_worker_first": ["/api/*"],
+  },
+  // Identifiant du déploiement : sert à invalider les états de tournoi mis en cache (src/journal.ts).
+  "version_metadata": { "binding": "CF_VERSION_METADATA" },
+  "vars": {
+    // Itérations PBKDF2-SHA256 des nouveaux mots de passe et codes. 50 000 tient dans les 10 ms de
+    // calcul de l'offre gratuite ; 100 000 (le plafond des Workers) avec l'offre payante. Voir la
+    // mesure dans docs/SERVEUR.md.
+    "PBKDF2_ITERATIONS": "50000",
+  },
+  "observability": {
+    "enabled": true,
+  },
+}

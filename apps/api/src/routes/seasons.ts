@@ -1,0 +1,98 @@
+/**
+ * Saisons : un document JSON par saison (le `SeasonDocument` de l'interface), réservé au
+ * responsable national et protégé par un verrou optimiste — une écriture doit partir de la
+ * version en base (0 pour créer la saison), sinon elle est refusée (409) et rien n'est écrasé.
+ */
+import { Hono } from "hono";
+
+import { ApiError, badRequest, notFound } from "../errors";
+import { LARGE_BODY_BYTES, readJsonObject } from "../http";
+import type { AppEnv } from "../session";
+import { requireResponsable } from "../session";
+
+interface SeasonRow {
+  id: string;
+  doc: string;
+  version: number;
+  updated_at: string;
+  updated_by: string | null;
+}
+
+/** Identifiant de saison : « 2026-2027 » (ou tout identifiant simple, pour les essais). */
+const SEASON_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/;
+
+function seasonId(value: string): string {
+  if (!SEASON_ID.test(value)) throw badRequest("Identifiant de saison invalide.");
+  return value;
+}
+
+export const seasons = new Hono<AppEnv>();
+
+seasons.get("/:id", async (c) => {
+  await requireResponsable(c);
+  const row = await c.env.DB.prepare(
+    "SELECT id, doc, version, updated_at, updated_by FROM seasons WHERE id = ?1",
+  )
+    .bind(seasonId(c.req.param("id")))
+    .first<SeasonRow>();
+  if (!row) throw notFound("Saison introuvable.");
+  // Le document est renvoyé tel qu'il est stocké, sans être relu puis réécrit par le serveur.
+  const head = JSON.stringify({
+    id: row.id,
+    version: row.version,
+    updatedAt: row.updated_at,
+    updatedBy: row.updated_by,
+  });
+  return c.body(`${head.slice(0, -1)},"doc":${row.doc}}`, 200, {
+    "Content-Type": "application/json; charset=UTF-8",
+  });
+});
+
+seasons.put("/:id", async (c) => {
+  const session = await requireResponsable(c);
+  const id = seasonId(c.req.param("id"));
+  const body = await readJsonObject(c, LARGE_BODY_BYTES);
+  const { version, doc } = body;
+  if (typeof version !== "number" || !Number.isInteger(version) || version < 0)
+    throw badRequest("« version » doit être la version lue (0 pour créer la saison).");
+  if (typeof doc !== "object" || doc === null || Array.isArray(doc))
+    throw badRequest("« doc » doit être le document de la saison.");
+  if ((doc as { id?: unknown }).id !== id)
+    throw new ApiError(
+      422,
+      "invalid_season",
+      "Le document ne porte pas l'identifiant de la saison demandée.",
+    );
+  const db = c.env.DB;
+  const now = new Date().toISOString();
+  const text = JSON.stringify(doc);
+  const result =
+    version === 0
+      ? await db
+          .prepare(
+            `INSERT INTO seasons (id, doc, version, updated_at, updated_by)
+             VALUES (?1, ?2, 1, ?3, ?4) ON CONFLICT (id) DO NOTHING`,
+          )
+          .bind(id, text, now, session.user.id)
+          .run()
+      : await db
+          .prepare(
+            `UPDATE seasons SET doc = ?2, version = version + 1, updated_at = ?3, updated_by = ?4
+             WHERE id = ?1 AND version = ?5`,
+          )
+          .bind(id, text, now, session.user.id, version)
+          .run();
+  if (result.meta.changes !== 1) {
+    const current = await db
+      .prepare("SELECT version FROM seasons WHERE id = ?1")
+      .bind(id)
+      .first<{ version: number }>();
+    throw new ApiError(
+      409,
+      "version_conflict",
+      "La saison a été modifiée depuis votre dernière lecture : rechargez-la avant d'enregistrer.",
+      { currentVersion: current?.version ?? 0 },
+    );
+  }
+  return c.json({ id, version: version + 1, updatedAt: now, updatedBy: session.user.id });
+});

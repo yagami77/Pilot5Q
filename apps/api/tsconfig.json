@@ -1,0 +1,13 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "lib": ["ES2022"],
+    "types": ["@cloudflare/workers-types", "@cloudflare/vitest-plugin/types"],
+    "baseUrl": ".",
+    "paths": {
+      "@pilot5q/domain": ["../../packages/domain/src/index.ts"]
+    }
+  },
+  "include": ["src", "test", "../../packages/domain/src"]
+}

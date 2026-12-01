@@ -4,3 +4,4 @@ coverage
 pnpm-lock.yaml
 packages/domain/test/fixtures
 docs
+.wrangler
