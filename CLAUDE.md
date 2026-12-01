@@ -1,7 +1,9 @@
 # Pilot5Q — contexte pour les agents
 
-Application web (navigateur uniquement, pas de serveur) de gestion des Tournois Nationaux de
-billard 5-Quilles (FFB). Interface en français.
+Application web de gestion des Tournois Nationaux de billard 5-Quilles (FFB). Interface en
+français. Deux modes détectés à l'exécution : « serveur » (pilot5q.com, `wrangler dev` : sessions,
+saison et journaux synchronisés avec l'API) et « local » (GitHub Pages, `pnpm dev` : tout dans le
+navigateur). La démonstration reste locale dans les deux modes.
 
 ## Sources de vérité
 
@@ -26,8 +28,10 @@ billard 5-Quilles (FFB). Interface en français.
   pas besoin de builder le domaine pour `dev`, `test` ou `typecheck`.
 - `apps/api` (`@pilot5q/api`) : serveur partagé, un Worker Cloudflare (Hono) qui sert le site et
   l'API `/api/*`, avec une base D1 (migrations SQL dans `migrations/`). Il importe le domaine
-  depuis ses sources. Architecture, routes, droits et mesures : `docs/SERVEUR.md`. L'interface
-  n'appelle pas encore cette API. Tests dans workerd (`@cloudflare/vitest-plugin`, Vitest 4).
+  depuis ses sources. Architecture, routes, droits, modes, synchronisation, règle de conflit et
+  mesures : `docs/SERVEUR.md`. Tests dans workerd (`@cloudflare/vitest-plugin`, Vitest 4).
+  Côté interface : `apps/web/src/server` (API, mode), `src/auth/server.ts`, `src/sync`
+  (synchronisation du journal, testée hors React), `src/admin/seasonSync.ts` (saison).
 
 ## Conventions
 
@@ -56,6 +60,7 @@ pnpm --filter @pilot5q/web test           # tests de l'interface
 pnpm --filter @pilot5q/web build          # BASE_PATH=/Pilot5Q/ en CI (GitHub Pages)
 pnpm --filter @pilot5q/api test           # tests du serveur (workerd + D1 locale)
 pnpm dev:api                              # serveur local (après un build de apps/web)
+pnpm --filter @pilot5q/api e2e            # parcours de bout en bout (Playwright, hors CI)
 ```
 
 ## CI / déploiement

@@ -1,7 +1,9 @@
 # Serveur partagé Pilot5Q (Cloudflare)
 
-Paquet `apps/api` (`@pilot5q/api`). Ce lot pose le serveur ; **l'interface ne s'en sert pas
-encore** (elle reste sur IndexedDB, voir « Reste à faire »).
+Paquet `apps/api` (`@pilot5q/api`), et son branchement dans l'interface (`apps/web`). Sur
+`pilot5q.com`, le responsable national et le directeur de jeu (DJ) travaillent depuis des appareils
+différents : sessions, saison et journaux des tournois passent par le serveur, et le cockpit
+continue hors ligne. Voir « Modes », « Synchronisation du journal » et « Règle de conflit ».
 
 ## Architecture
 
@@ -14,19 +16,20 @@ encore** (elle reste sur IndexedDB, voir « Reste à faire »).
   sources, comme `apps/web`. Un tournoi reste un journal d'événements rejoué par le domaine ; une
   saison reste un document JSON (`SeasonDocument`).
 - Configuration : `apps/api/wrangler.jsonc`. Le compte, la base et le domaine y sont écrits (ce ne
-  sont pas des secrets). Le seul secret est le jeton d'API, dans GitHub.
+  sont pas des secrets). Deux secrets, jamais dans le dépôt : le jeton d'API du déploiement (dans
+  GitHub) et le code de première mise en service `SETUP_CODE` (secret du Worker).
 
-## Schéma (`migrations/0001_init.sql`)
+## Schéma (`migrations/0001_init.sql`, `0002_sync.sql`)
 
 | Table | Contenu |
 | --- | --- |
 | `users` | Comptes : rôle `responsable` ou `dj`, identifiant (ou email), nom affiché, mot de passe haché (PBKDF2-SHA256, sel par compte, itérations stockées). Un DJ n'a pas de mot de passe. |
 | `sessions` | SHA-256 du jeton (jamais le jeton), utilisateur, tournoi autorisé (null pour un responsable), expiration. |
 | `seasons` | Document JSON de la saison, `version` (verrou optimiste), date et auteur de la dernière écriture. |
-| `tournaments` | Saison, étape, nom, ville ; accès du DJ (email, code à 6 chiffres haché, expiration) ; tête du journal (`head_seq`), révision (`rev`), état de clôture. |
+| `tournaments` | Saison, étape, nom, ville ; accès du DJ (email, code à 6 chiffres haché, expiration) ; tête du journal (`head_seq`), révision (`rev`), état de clôture ; `dj_locked_at` : clôture de l'étape par le responsable (le DJ ne fait plus que consulter). |
 | `tournament_events` | Journal : clé `(tournament_id, seq)`, type, `payload` JSON, horodatage `at`, auteur. |
 | `tournament_states` | État du tournoi à la tête du journal (résultat du rejeu), pour ne pas tout rejouer à chaque score. Se reconstruit depuis le journal. |
-| `journal_ops` | Trace de chaque opération : qui, quand, séquence de base, troncature, nombre d'événements ajoutés et retirés. Les événements retirés par une annulation y sont conservés. |
+| `journal_ops` | Trace de chaque opération : qui, quand, séquence de base, troncature, nombre d'événements ajoutés et retirés, révision obtenue (`rev`), identifiant donné par le poste (`op_id`). Les événements retirés par une annulation y sont conservés. |
 | `auth_attempts` | Compteurs d'essais de connexion ratés (fenêtre glissante). |
 
 ## Routes
@@ -36,16 +39,24 @@ Réponses en JSON. Erreurs : `{ "error": { "code", "message", "details"? } }`, m
 | Route | Accès | Rôle |
 | --- | --- | --- |
 | `GET /api/health` | public | État du service et de la base. |
+| `GET /api/setup/status` | public | `{ needsSetup, available }` : vrai tant qu'aucun responsable n'existe ; `available` dit si le code de mise en service est posé. |
+| `POST /api/setup` | public, une seule fois | `{ code, login, displayName, password }` : crée le premier responsable et ouvre sa session. Voir « Première mise en service ». |
 | `POST /api/auth/login` | public | Responsable : `{ login, password }`. |
 | `POST /api/auth/dj` | public | DJ : `{ email, code, tournamentId? }`. Session limitée à UN tournoi. |
 | `POST /api/auth/logout`, `GET /api/auth/me` | session | Fermer / lire la session. |
+| `POST /api/auth/password` | responsable | `{ currentPassword, newPassword }` (12 caractères au moins). Ferme les autres sessions du compte. 5 essais ratés par quart d'heure. |
+| `GET /api/seasons` | responsable | Saisons enregistrées, la plus récente d'abord : `{ seasons: [{ id, version, updatedAt, updatedBy }] }`, sans les documents. |
 | `GET /api/seasons/:id` | responsable | `{ id, version, doc, updatedAt, updatedBy }`. |
 | `PUT /api/seasons/:id` | responsable | `{ version, doc }` ; `version` = version lue (0 pour créer). 409 `version_conflict` sinon. |
+| `DELETE /api/seasons/:id` | responsable | Supprime la saison et tout ce qui en dépend : ses tournois, leurs journaux, les accès et les sessions de leurs DJ. |
+| `GET /api/tournaments?seasonId=` | responsable | Tournois enregistrés (fiches, jamais le code du DJ). |
 | `POST /api/tournaments` | responsable | `{ id?, seasonId, stage, events[], dj: { email, name?, expiresAt? } }`. Crée le tournoi, son journal initial et l'accès du DJ. Le code à 6 chiffres n'apparaît que dans cette réponse. |
 | `GET /api/tournaments/:id` | responsable, DJ du tournoi | Fiche du tournoi. |
 | `POST /api/tournaments/:id/dj-access` | responsable | Nouveau code (code perdu, changement de DJ) ; l'ancien code et ses sessions tombent. |
-| `GET /api/tournaments/:id/journal?after=seq` | responsable, DJ du tournoi | `{ headSeq, rev, closureStatus, events[] }`. |
-| `POST /api/tournaments/:id/journal` | voir « Droits » | Opération atomique `{ baseSeq, baseRev?, truncateTo?, events[] }`. |
+| `DELETE /api/tournaments/:id/dj-access` | responsable | « Retirer l'ouverture » : le code ne vaut plus, les sessions du DJ sont fermées. Le tournoi et son journal restent enregistrés. |
+| `POST /api/tournaments/:id/dj-lock` | responsable | `{ locked }` : clôture de l'étape (points attribués) ou annulation de cette clôture. Tant qu'elle vaut, le DJ lit son tournoi sans plus écrire (403 `tournament_closed`). |
+| `GET /api/tournaments/:id/journal?after=seq&rev=rev` | responsable, DJ du tournoi | `{ headSeq, rev, closureStatus, djLockedAt, after, reset, ops[], events[] }`. Voir « Lecture du journal ». |
+| `POST /api/tournaments/:id/journal` | voir « Droits » | Opération atomique `{ baseSeq, baseRev?, truncateTo?, events[], opId? }`. |
 | `GET /api/public/tournaments/:id/tn.json` | public | Tournoi au format de l'application 5 Quilles (`toLiveJson`). Cache 15 s, `ETag`. |
 | `GET /api/public/ranking.json` | public | Classement glissant (`appRanking`) de la saison courante, ou `?season=`. Cache 5 min, `ETag`. 404 `ranking_unavailable` s'il n'y en a pas. |
 
@@ -59,8 +70,21 @@ puis ajoute `events`, en une seule transaction. Elle est refusée :
 - 422 `invalid_journal` si un événement est mal formé, ou si le journal résultant ne se rejoue
   pas avec le moteur du domaine.
 
-C'est ce qui permettra à « Annuler » et « Rétablir » du cockpit de se synchroniser : une
-annulation est `{ baseSeq: n, truncateTo: n - k, events: [] }`, un rétablissement un simple ajout.
+C'est ainsi que « Annuler » et « Rétablir » du cockpit se synchronisent : une annulation est
+`{ baseSeq: n, truncateTo: n - k, events: [] }`, un rétablissement un simple ajout.
+
+**Lecture du journal.** Un poste donne ce qu'il connaît : `after` (nombre d'événements) et `rev`
+(révision). Le serveur répond par la suite du journal, et signale une annulation faite ailleurs :
+
+- `after` (dans la réponse) est la séquence à partir de laquelle `events` remplace ce que le poste
+  connaît ; `reset` vaut vrai si elle est plus basse que celle demandée. Le serveur la calcule à
+  partir de la trace des opérations (`journal_ops`) : c'est le point de coupe le plus bas parmi les
+  annulations postérieures à `rev`. Révision inconnue du serveur, ou poste plus loin que la tête
+  sans explication : tout le journal (`after: 0`) ;
+- `ops` donne les identifiants (`opId`) des opérations passées depuis `rev`. Un poste dont la
+  réponse à une écriture s'est perdue en route y retrouve la sienne : il sait qu'elle est passée
+  et ne la renvoie pas ;
+- `djLockedAt` : clôture de l'étape par le responsable, que le poste du DJ apprend ainsi.
 
 « Saison courante » pour le classement public : la saison d'identifiant le plus grand
 (« 2026-2027 ») qui a un classement non vide. **À confirmer** quand l'interface sera branchée.
@@ -69,7 +93,8 @@ annulation est `{ baseSeq: n, truncateTo: n - k, events: [] }`, un rétablisseme
 
 - **Responsable** : tout.
 - **Directeur de jeu** : lit et écrit uniquement dans SON tournoi (403 ailleurs), et seulement
-  tant que le tournoi n'a jamais été clôturé.
+  tant que le tournoi n'a jamais été clôturé et que le responsable n'a pas clôturé l'étape
+  (`dj-lock`).
 - **Clôture**, d'après `closureStatus` du domaine :
   - tournoi clôturé : plus personne n'écrit (403 `tournament_closed`). Seule exception : le
     responsable peut le rouvrir par un événement `tournament.reopened` ;
@@ -81,8 +106,14 @@ annulation est `{ baseSeq: n, truncateTo: n - k, events: [] }`, un rétablisseme
   (`HttpOnly; Secure; SameSite=Lax; Path=/`). Seul son SHA-256 est en base. Durée : 7 jours
   (un DJ : au plus jusqu'à l'expiration de son code).
 - Mots de passe et codes : PBKDF2-SHA256 (WebCrypto), comparaison à temps constant.
-- Limite d'essais sur les deux connexions : 5 échecs par compte et 30 par adresse IP sur une
-  fenêtre glissante de 15 minutes (429 `too_many_attempts`, en-tête `Retry-After`).
+- Limite d'essais sur les deux connexions et sur le changement de mot de passe : 5 échecs par
+  compte et 30 par adresse IP sur une fenêtre glissante de 15 minutes (429 `too_many_attempts`,
+  en-tête `Retry-After`). Code de mise en service : 5 échecs par adresse IP.
+- Les emails des joueurs ne sortent que par des routes à session : le document de saison
+  (responsable) et le journal d'un tournoi (responsable, DJ de ce tournoi). Les deux routes
+  publiques (`tn.json`, `ranking.json`) n'en contiennent pas.
+- Sur l'appareil, les copies locales d'une session serveur (saison, journaux) sont retirées à la
+  déconnexion, sauf ce qui n'a pas encore atteint le serveur.
 - CORS fermé : aucune ouverture, et toute écriture dont l'en-tête `Origin` désigne un autre site
   est refusée. Les écritures exigent `Content-Type: application/json`.
 - Rien de sensible dans les journaux du Worker (ni corps de requête, ni cookie).
@@ -97,12 +128,77 @@ Aucun compte Cloudflare n'est nécessaire : tout tourne dans `workerd`, avec une
 pnpm install
 pnpm --filter @pilot5q/web build                       # le Worker sert apps/web/dist
 pnpm --filter @pilot5q/api seed:admin --login <identifiant>   # premier responsable (local)
+echo 'SETUP_CODE=un-code-local-de-16-caracteres-au-moins' > apps/api/.dev.vars   # mise en service
 pnpm dev:api                                           # http://localhost:8787
 pnpm --filter @pilot5q/api test                        # tests (workerd + D1 locale)
 pnpm --filter @pilot5q/api bench                       # mesure du coût (voir plus bas)
 ```
 
-## Amorcer le premier responsable
+## Modes de l'interface
+
+Détectés à l'exécution (`apps/web/src/server/mode.ts`) :
+
+- **Mode serveur** : l'adresse du site répond à `GET /api/health` (pilot5q.com, `wrangler dev`).
+  Sessions, saison et journaux passent par le serveur.
+- **Mode local** : pas d'API à cette adresse (GitHub Pages `yagami77.github.io/Pilot5Q/`,
+  `pnpm dev`, hors ligne au tout premier chargement). Tout reste dans le navigateur, exactement
+  comme avant le serveur. C'est aussi le mode des tests.
+
+Le dernier mode connu est mémorisé (`localStorage`, clé `pilot5q:mode`) : un appareil déjà passé
+en mode serveur y reste, sans attendre le réseau, y compris quand il démarre hors ligne.
+
+**La démonstration reste locale dans les deux modes.** Le lien « Démonstration » de l'accueil et
+le compte de démonstration (`responsable` / `5quilles-demo`) ne sont jamais envoyés au serveur :
+cet identifiant est aiguillé vers le fournisseur local (`auth/context.tsx`), et `POST /api/setup`
+refuse de créer un compte de ce nom. Un accès de DJ ouvert par le compte de démonstration reste
+lui aussi dans le navigateur.
+
+**Deux jeux de clés IndexedDB**, pour que rien ne se mélange (`lib/storageScope.ts`) :
+`pilot5q:*` pour le navigateur seul (mode local, démonstration), `pilot5q:srv:*` pour la copie
+locale d'une session serveur (saison, journaux, file d'envoi). Une seule session à la fois :
+ouvrir l'une ferme l'autre.
+
+**Hors ligne.** La dernière session serveur connue de l'appareil est gardée (sans aucun secret,
+le cookie étant `HttpOnly`) : serveur injoignable, l'utilisateur reste dans son espace, en mode
+« hors ligne », et la session est revérifiée au retour du réseau. Un service worker
+(`apps/web/public/sw.js`) permet de rouvrir ou de recharger la page sans réseau : il sert
+toujours le réseau d'abord et ne se rabat sur sa copie que si le réseau ne répond pas ; il ne
+touche jamais à `/api/*`.
+
+## Première mise en service
+
+Tant qu'aucun responsable n'existe, « Accès Responsable » affiche l'écran **Première mise en
+service** à la place de la connexion : code de mise en service, identifiant, nom affiché, mot de
+passe saisi deux fois (12 caractères au moins). Le mot de passe ne transite donc nulle part
+ailleurs que dans ce formulaire ; il n'est gardé que haché (PBKDF2, réglages du Worker).
+
+`POST /api/setup` est refusé : 409 si un responsable existe déjà ; 503 si le secret `SETUP_CODE`
+du Worker n'est pas défini (ou fait moins de 16 caractères) ; 403 si le code ne correspond pas
+(comparaison à temps constant, 5 essais par adresse IP et par quart d'heure) ; 400 si le mot de
+passe fait moins de 12 caractères ou si l'identifiant est invalide ou réservé.
+
+**Poser le code (coordinateur).** `SETUP_CODE` est un secret du Worker `pilot5q` : aucune valeur
+n'est dans le dépôt. Choisir une valeur longue et aléatoire (par exemple `openssl rand -base64 24`),
+puis l'enregistrer par l'API Cloudflare des secrets de Worker, avec un jeton qui a le droit
+« Workers Scripts : modifier » :
+
+```sh
+curl -X PUT \
+  "https://api.cloudflare.com/client/v4/accounts/52fbd9fb5cccca00acbcff58248d3e50/workers/scripts/pilot5q/secrets" \
+  -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H "Content-Type: application/json" \
+  --data '{"name":"SETUP_CODE","text":"<la valeur choisie>","type":"secret_text"}'
+```
+
+(ou, avec wrangler sur un poste autorisé : `wrangler secret put SETUP_CODE`, ou le tableau de bord
+Cloudflare : Workers, `pilot5q`, Paramètres, Variables et secrets). Un secret survit aux
+déploiements suivants. Transmettre la valeur au responsable par un canal sûr ; il crée son compte
+sur `https://pilot5q.com/?acces=responsable`. Une fois le compte créé, la route refuse toute
+nouvelle création : le secret peut être supprimé (`DELETE …/secrets/SETUP_CODE`).
+
+Le mot de passe se change ensuite dans **Paramètres, « Mon compte »** (ancien mot de passe,
+nouveau saisi deux fois).
+
+## Amorcer le premier responsable par script (autre voie)
 
 Il n'y a aucun mot de passe par défaut. Le script demande le mot de passe au clavier (12
 caractères au moins), ou en tire un au hasard (`--generate`, affiché une seule fois), le hache
@@ -117,6 +213,125 @@ sur votre machine, et n'envoie que le hachage et le sel.
      <identifiant> --remote`, qui lance `wrangler d1 execute DB --remote --file <SQL>`.
 
 Relancer le script sur un identifiant existant change son mot de passe et ferme ses sessions.
+
+## Saison du responsable
+
+En mode serveur, le document de saison est chargé par `GET /api/seasons` (liste) puis
+`GET /api/seasons/:id`, et enregistré par `PUT` avec verrou de version
+(`apps/web/src/admin/seasonSync.ts`) :
+
+- **envoi regroupé** : chaque modification est gardée sur l'appareil tout de suite, et une seule
+  requête part quand la saisie marque une pause (1,5 s), jamais une requête par frappe, et une
+  seule à la fois ;
+- **copie locale** pour le hors-ligne : la saison se consulte et se modifie sans réseau, les
+  modifications partent au retour ;
+- **conflit (409)**, la saison a été modifiée depuis un autre appareil : la version du serveur est
+  rechargée, rien n'est écrasé sur le serveur, et un bandeau le dit clairement. La version de cet
+  appareil est gardée de côté et téléchargeable (« Télécharger ma version »). Le verrou porte sur
+  le document entier : deux appareils qui modifient en même temps des parties différentes de la
+  saison sont en conflit eux aussi ;
+- « Charger la démonstration » (ou « Créer une saison vide »), connecté au serveur, crée la saison
+  sur le serveur (version 0) : c'est le moyen actuel d'y importer les données réelles 2026-2027.
+  Le document de démonstration pèse environ 140 Ko, pour 1,9 Mo permis ;
+- « Supprimer la saison » supprime sur le serveur la saison, ses tournois et les accès de leurs
+  DJ (`DELETE /api/seasons/:id`), puis leurs copies locales. Refusé hors ligne.
+
+## Ouverture d'un tournoi au DJ
+
+« Ouvrir le TN au DJ » appelle `POST /api/tournaments` avec le journal initial et l'email du DJ.
+Le code à 6 chiffres vient du serveur, qui n'en garde qu'une empreinte : il est affiché une seule
+fois (il disparaît au rechargement de la page), avec « Régénérer » branché sur
+`POST /api/tournaments/:id/dj-access` (le nouveau code remplace l'ancien et ferme la session du
+DJ). Le DJ se connecte sur son propre appareil avec son email et ce code, et retrouve son tournoi.
+« Retirer l'ouverture » retire l'accès sur le serveur ; la clôture de l'étape par le responsable
+pose `dj-lock`. Dans l'espace du responsable, le cockpit suit le tournoi de l'étape affichée.
+
+## Synchronisation du journal
+
+Module `apps/web/src/sync` (testé hors React avec un faux serveur), branché dans
+`store/tournament.tsx`.
+
+- **Le cockpit ne dépend jamais du réseau.** Chaque changement est appliqué d'abord sur
+  l'appareil, puis devient une opération `{ baseSeq, baseRev, truncateTo?, events, opId }` placée
+  dans une **file persistée** (IndexedDB) et envoyée dans l'ordre : un ajout pour une saisie, une
+  troncature pour « Annuler », un ajout pour « Rétablir ». La pile « Rétablir » reste locale à
+  l'appareil ; elle est vidée quand le journal change du fait d'un autre appareil.
+- **Hors ligne**, la file grossit ; tout part au retour du réseau (événement `online`, nouvelles
+  tentatives à 1, 2, 5, 10 puis 30 secondes). L'enregistrement local contient le journal connu du
+  serveur et la file, écrits ensemble : onglet fermé hors ligne puis rouvert, le journal affiché
+  est reconstruit, rien n'est perdu.
+- **Lecture des changements des autres** : `GET …/journal?after=&rev=` toutes les 5 secondes
+  onglet visible, suspendue onglet masqué, immédiate au retour au premier plan. Le responsable qui
+  regarde le cockpit voit donc les scores du DJ arriver, et une annulation faite ailleurs ramène
+  son journal au point de coupe (`reset`).
+- **401 / 403** (session expirée, tournoi clôturé, DJ non autorisé) : l'envoi s'arrête, le message
+  du serveur est affiché tel quel, les saisies en attente restent dans la file. L'envoi reprend
+  après reconnexion, ou si la clôture est levée.
+- **Indicateur** dans la barre du haut, à la place du point « Prêt » : « Synchronisé »,
+  « Envoi… », « Hors ligne · 3 en attente », « Conflit résolu », « Saisies non envoyées »,
+  « Session expirée », « Envoi refusé ». Un clic en ouvre le détail. En mode local, l'indicateur
+  d'origine ne change pas.
+
+### Règle de conflit
+
+Un conflit, c'est un 409 : cet appareil a des saisies en attente, et un autre a écrit entre-temps.
+Le journal du serveur est rechargé, puis (`apps/web/src/sync/rebase.ts`) :
+
+**les saisies locales sont rejouées par-dessus le journal du serveur seulement si toutes ces
+conditions sont réunies :**
+
+1. le serveur n'a fait qu'ajouter des événements (aucune annulation ailleurs) ;
+2. les saisies locales ne font qu'ajouter des événements (aucune annulation ici) ;
+3. des deux côtés, ce ne sont que des scores (`score.entered`) ou des arbitres (`arbitre.set`) :
+   ni tirage, ni classement, ni forfait, ni billards, ni clôture ;
+4. aucun match n'est touché des deux côtés ;
+5. chaque match saisi ici oppose toujours les deux mêmes joueurs dans le journal du serveur ;
+6. le journal obtenu se rejoue sans erreur avec le moteur de règles.
+
+**Sinon, la version du serveur est gardée telle quelle** et les saisies locales non appliquées
+sont **mises de côté** : conservées sur l'appareil, consultables dans le détail de l'indicateur
+(« Saisies non envoyées »), avec « Ressaisir telles quelles » ou « Écarter » (avec confirmation).
+Elles ne sont jamais supprimées en silence, et l'utilisateur est prévenu par un message.
+
+Même traitement pour une opération que le serveur refuse pour de bon (422, journal qui ne se
+rejoue pas) : version du serveur, saisies de côté. Une réponse perdue en route n'est pas un
+conflit : le serveur nomme l'opération déjà passée (`ops`), elle n'est ni renvoyée ni mise de côté.
+
+### Limites connues
+
+- Le suivi local du DJ hors journal (documents imprimés, validations du jeudi, primes payées,
+  texte d'informations), les notifications du responsable au DJ et les pièces jointes des
+  convocations restent propres à chaque appareil : ils ne sont pas synchronisés.
+- La règle de conflit est prudente : deux appareils qui corrigent le même match, ou dont l'un
+  classe une phase pendant que l'autre saisit, donnent des « Saisies non envoyées » à ressaisir.
+- Seul le tournoi affiché par le cockpit est synchronisé. Des saisies en attente pour un autre
+  tournoi restent sur l'appareil et ne partent que quand ce tournoi est rouvert dans le cockpit.
+- Chaque onglet visible interroge le serveur toutes les 5 secondes : 720 requêtes par heure et par
+  appareil, à rapporter aux 100 000 requêtes par jour de l'offre gratuite.
+- La touche Entrée de la saisie enregistre parfois deux fois le même score (comportement
+  antérieur au serveur) : sans effet sur le tournoi, mais c'est une opération de plus.
+- Coûts non mesurés sur Cloudflare : la mise en service (un hachage, environ 6 ms d'après le banc),
+  le changement de mot de passe (deux hachages, environ 12 ms : opération rare, au-dessus de la
+  limite de 10 ms), et le rejeu complet d'une annulation (voir « Mesure »).
+
+## Parcours de bout en bout
+
+`apps/api/e2e/lot2.e2e.mjs` : le site construit, servi par `wrangler dev` sur une base D1 neuve,
+piloté par Playwright avec deux contextes de navigateur (le responsable et le DJ) : (a) mise en
+service du responsable ; (b) chargement de la démonstration sur le serveur ; (c) ouverture du TN 2
+au DJ et lecture du code ; (d) connexion du DJ ; (e) le DJ saisit des scores, le responsable les
+voit arriver sans recharger ; (f) le DJ passe hors ligne, saisit 3 scores, ferme et rouvre la
+page, revient en ligne, les 3 scores arrivent ; (g) annulation côté DJ répercutée ; (h) clôture
+par le DJ, écriture refusée, réouverture par le responsable.
+
+```sh
+pnpm --filter @pilot5q/web build
+pnpm --filter @pilot5q/api e2e
+```
+
+Hors CI (une minute environ, et Playwright n'est pas une dépendance du dépôt : il doit être
+installé sur la machine). Le script démarre et arrête lui-même le serveur ; `E2E_SHOTS=<dossier>`
+garde une capture de chaque contexte en cas d'échec.
 
 ## Déploiement
 
@@ -194,13 +409,12 @@ Piste côté domaine, hors de ce lot : les 48 scores des poules National coûten
 
 ## Reste à faire
 
-1. **Brancher l'interface** (lot suivant) : connexion, chargement et synchronisation du journal
-   (`baseSeq` / `rev`, reprise sur 409), saison avec verrou optimiste. `apps/web` n'appelle
-   aujourd'hui aucune de ces routes.
-2. **Envoi des convocations par Brevo**, avec le code du directeur de jeu (aujourd'hui renvoyé
-   une seule fois au responsable, à lui de le transmettre).
-3. **Publication vers l'application 5 Quilles** : les deux routes publiques existent ; reste à
+1. **Envoi des convocations par Brevo**, avec le code du directeur de jeu (aujourd'hui affiché une
+   seule fois au responsable, à lui de le transmettre).
+2. **Publication vers l'application 5 Quilles** : les deux routes publiques existent ; reste à
    convenir avec l'application de l'adresse lue et de la saison courante.
-4. Changement de mot de passe depuis l'interface (aujourd'hui : relancer le script d'amorçage).
-5. Non vérifié sans accès à Cloudflare : le déploiement réel (migrations distantes, domaines),
-   le CPU réellement facturé, et le plafond d'itérations PBKDF2 de la plateforme.
+3. Synchroniser ce qui reste propre à chaque appareil (voir « Limites connues ») : suivi local du
+   DJ, notifications du responsable, pièces jointes.
+4. Plusieurs comptes de responsable (un seul aujourd'hui, créé à la mise en service).
+5. Non vérifié sans accès à Cloudflare : le CPU réellement facturé (mise en service, changement de
+   mot de passe, lecture toutes les 5 secondes), et le plafond d'itérations PBKDF2 de la plateforme.

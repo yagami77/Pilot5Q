@@ -2,7 +2,9 @@
 
 Application web de gestion des **Tournois Nationaux de billard 5-Quilles** (FFB) : cockpit du
 directeur de jeu, du jeudi (billards, poules) au dimanche (finales). L'interface tourne dans le
-navigateur ; un serveur partagé (Cloudflare) est en place, pas encore branché à l'interface.
+navigateur et continue hors ligne ; sur `pilot5q.com`, elle se synchronise avec un serveur partagé
+(Cloudflare) : le responsable national et le directeur de jeu travaillent depuis des appareils
+différents. Sans serveur à son adresse (GitHub Pages, `pnpm dev`), tout reste dans le navigateur.
 
 - Règles métier : [`docs/SPEC.md`](docs/SPEC.md)
 - Direction design : [`docs/DESIGN.md`](docs/DESIGN.md)

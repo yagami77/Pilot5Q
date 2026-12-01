@@ -11,6 +11,7 @@
     "test": "vitest run && node scripts/seed-admin.mjs --check",
     "test:watch": "vitest",
     "bench": "vitest run --config vitest.bench.config.ts --reporter=verbose",
+    "e2e": "node e2e/lot2.e2e.mjs",
     "migrate:local": "wrangler d1 migrations apply DB --local",
     "seed:admin": "node scripts/seed-admin.mjs"
   },
