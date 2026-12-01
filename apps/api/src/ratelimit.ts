@@ -29,11 +29,28 @@ interface AttemptRow {
 }
 
 /** Clés surveillées pour une tentative : le compte visé et l'adresse d'où elle vient. */
-export function attemptKeys(kind: "login" | "dj", account: string, ip: string): AttemptKey[] {
+export function attemptKeys(
+  kind: "login" | "dj" | "password",
+  account: string,
+  ip: string,
+): AttemptKey[] {
   return [
     { key: `${kind}:account:${account}`, max: MAX_ATTEMPTS_PER_ACCOUNT },
     { key: `${kind}:ip:${ip}`, max: MAX_ATTEMPTS_PER_IP },
   ];
+}
+
+/** Échecs tolérés par adresse IP sur le code de première mise en service. */
+export const MAX_SETUP_ATTEMPTS_PER_IP = 5;
+
+/**
+ * Clé surveillée pour la première mise en service : l'adresse d'où vient la requête, seulement.
+ * Un compteur commun à toutes les adresses permettrait à n'importe qui de bloquer la mise en
+ * service ; le code, long et aléatoire, ne se devine pas à 5 essais par quart d'heure et par
+ * adresse.
+ */
+export function setupAttemptKeys(ip: string): AttemptKey[] {
+  return [{ key: `setup:ip:${ip}`, max: MAX_SETUP_ATTEMPTS_PER_IP }];
 }
 
 /** Nombre d'essais retenu pour une ligne, à l'instant `now`. */

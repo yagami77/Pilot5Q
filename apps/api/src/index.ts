@@ -12,6 +12,7 @@ import { ApiError, errorBody } from "./errors";
 import { auth } from "./routes/auth";
 import { publicRoutes } from "./routes/public";
 import { seasons } from "./routes/seasons";
+import { setup } from "./routes/setup";
 import { tournaments } from "./routes/tournaments";
 import type { AppEnv } from "./session";
 
@@ -39,6 +40,7 @@ api.get("/health", async (c) => {
   return c.json({ status: db ? "ok" : "degraded", db }, db ? 200 : 503);
 });
 
+api.route("/setup", setup);
 api.route("/auth", auth);
 api.route("/seasons", seasons);
 api.route("/tournaments", tournaments);

@@ -36,6 +36,12 @@ function tournamentBody(head: TournamentHead) {
     closureStatus: head.closure_status,
     djEmail: head.dj_email,
     djCodeExpiresAt: head.dj_code_expires_at,
+    /** Un code de directeur de jeu est-il en service (enregistré et pas expiré) ? */
+    djAccess:
+      head.has_dj_code === 1 &&
+      head.dj_code_expires_at !== null &&
+      Date.parse(head.dj_code_expires_at) > Date.now(),
+    djLockedAt: head.dj_locked_at,
     createdAt: head.created_at,
     updatedAt: head.updated_at,
   };
@@ -116,6 +122,23 @@ tournaments.post("/", async (c) => {
   );
 });
 
+/** Tournois enregistrés (d'une saison avec `?seasonId=`), le plus récent d'abord. */
+tournaments.get("/", async (c) => {
+  await requireResponsable(c);
+  const seasonId = c.req.query("seasonId") ?? null;
+  const { results } = await c.env.DB.prepare(
+    `SELECT t.id, t.season_id, t.stage, t.name, t.city, t.head_seq, t.rev, t.closure_status,
+            t.dj_email, t.dj_code_expires_at, (t.dj_code_hash IS NOT NULL) AS has_dj_code,
+            t.dj_locked_at, t.created_at, t.updated_at,
+            NULL AS state_seq, NULL AS state_engine, NULL AS state
+     FROM tournaments t WHERE (?1 IS NULL OR t.season_id = ?1)
+     ORDER BY t.created_at DESC LIMIT 200`,
+  )
+    .bind(seasonId)
+    .all<TournamentHead>();
+  return c.json({ tournaments: results.map(tournamentBody) });
+});
+
 tournaments.get("/:id", async (c) => {
   const id = c.req.param("id");
   await requireTournamentAccess(c, id);
@@ -169,22 +192,96 @@ tournaments.post("/:id/dj-access", async (c) => {
   return c.json({ djAccess: { email: dj.email, code, expiresAt } });
 });
 
+/**
+ * Retrait de l'ouverture : le code du directeur de jeu cesse de valoir et ses sessions sont
+ * fermées. Le tournoi et son journal restent enregistrés (le responsable les lit toujours).
+ */
+tournaments.delete("/:id/dj-access", async (c) => {
+  await requireResponsable(c);
+  const id = c.req.param("id");
+  const db = c.env.DB;
+  await loadHead(db, id, false);
+  await db.batch([
+    db
+      .prepare(
+        `UPDATE tournaments SET dj_code_hash = NULL, dj_code_salt = NULL,
+                dj_code_iterations = NULL, dj_code_expires_at = NULL, updated_at = ?2
+         WHERE id = ?1`,
+      )
+      .bind(id, new Date().toISOString()),
+    db.prepare("DELETE FROM sessions WHERE tournament_id = ?1").bind(id),
+  ]);
+  return c.json({ ok: true });
+});
+
+/**
+ * Clôture de l'étape par le responsable (`{ locked: true }`, points attribués) ou annulation de
+ * cette clôture (`{ locked: false }`) : tant qu'elle vaut, le directeur de jeu consulte son
+ * tournoi sans plus pouvoir écrire. Le journal n'est pas modifié.
+ */
+tournaments.post("/:id/dj-lock", async (c) => {
+  await requireResponsable(c);
+  const id = c.req.param("id");
+  const body = await readJsonObject(c, SMALL_BODY_BYTES);
+  if (typeof body.locked !== "boolean") throw badRequest("« locked » doit valoir true ou false.");
+  const db = c.env.DB;
+  const now = new Date().toISOString();
+  const result = await db
+    .prepare(
+      `UPDATE tournaments SET updated_at = ?2,
+              dj_locked_at = CASE WHEN ?3 = 0 THEN NULL ELSE coalesce(dj_locked_at, ?2) END
+       WHERE id = ?1`,
+    )
+    .bind(id, now, body.locked ? 1 : 0)
+    .run();
+  if (result.meta.changes !== 1) throw new ApiError(404, "not_found", "Tournoi introuvable.");
+  return c.json({ tournament: tournamentBody(await loadHead(db, id, false)) });
+});
+
+/**
+ * Séquence à partir de laquelle renvoyer le journal à un poste qui connaît les événements
+ * jusqu'à `?2` et la révision `?3` (NULL s'il ne la donne pas) :
+ * - révision inconnue du serveur (base réinitialisée) : tout le journal ;
+ * - une annulation a eu lieu depuis cette révision : depuis le point le plus bas où le journal a
+ *   été coupé, si le poste était allé plus loin ;
+ * - le poste est plus loin que la tête sans qu'on sache pourquoi : tout le journal ;
+ * - sinon, la suite de ce qu'il connaît.
+ */
+const START_SQL = `(SELECT CASE
+    WHEN ?3 IS NOT NULL AND ?3 > t.rev THEN 0
+    WHEN f.floor IS NOT NULL THEN min(?2, f.floor)
+    WHEN ?2 > t.head_seq THEN 0
+    ELSE ?2 END
+  FROM tournaments t,
+       (SELECT min(truncate_to) AS floor FROM journal_ops
+        WHERE tournament_id = ?1 AND rev > ?3 AND truncate_to IS NOT NULL) f
+  WHERE t.id = ?1)`;
+
 tournaments.get("/:id/journal", async (c) => {
   const id = c.req.param("id");
   await requireTournamentAccess(c, id);
   const afterParam = c.req.query("after") ?? "0";
   if (!/^\d{1,9}$/.test(afterParam)) throw badRequest("« after » doit être une séquence.");
-  const after = Number(afterParam);
+  const requested = Number(afterParam);
+  const revParam = c.req.query("rev");
+  if (revParam !== undefined && !/^\d{1,9}$/.test(revParam))
+    throw badRequest("« rev » doit être une révision.");
+  const knownRev = revParam === undefined ? null : Number(revParam);
   const db = c.env.DB;
   // Tête et événements sont lus dans la même transaction : ils décrivent le même journal.
   const [headResult, eventsResult] = await db.batch<Record<string, unknown>>([
-    db.prepare("SELECT head_seq, rev, closure_status FROM tournaments WHERE id = ?1").bind(id),
+    db
+      .prepare(
+        `SELECT head_seq, rev, closure_status, dj_locked_at, ${START_SQL} AS start
+         FROM tournaments WHERE id = ?1`,
+      )
+      .bind(id, requested, knownRev),
     db
       .prepare(
         `SELECT seq, type, at, payload FROM tournament_events
-         WHERE tournament_id = ?1 AND seq > ?2 ORDER BY seq`,
+         WHERE tournament_id = ?1 AND seq > ${START_SQL} ORDER BY seq`,
       )
-      .bind(id, after),
+      .bind(id, requested, knownRev),
   ]);
   const head = headResult?.results[0];
   if (!head) throw new ApiError(404, "not_found", "Tournoi introuvable.");
@@ -200,7 +297,11 @@ tournaments.get("/:id/journal", async (c) => {
     headSeq: head.head_seq,
     rev: head.rev,
     closureStatus: head.closure_status,
-    after,
+    djLockedAt: head.dj_locked_at,
+    // `after` est la séquence réellement retenue ; `reset` dit qu'elle est plus basse que celle
+    // demandée : le poste doit alors oublier ce qu'il avait au-delà.
+    after: Number(head.start),
+    reset: Number(head.start) < requested,
   });
   return c.body(`${meta.slice(0, -1)},"events":[${events}]}`, 200, {
     "Content-Type": "application/json; charset=UTF-8",

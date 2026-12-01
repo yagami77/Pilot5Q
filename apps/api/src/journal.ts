@@ -45,6 +45,10 @@ export interface TournamentHead {
   closure_status: ClosureStatus;
   dj_email: string | null;
   dj_code_expires_at: string | null;
+  /** 1 si un code de directeur de jeu est enregistré (jamais le code ni son hachage). */
+  has_dj_code: number;
+  /** Clôture de l'étape par le responsable : le directeur de jeu ne fait plus que consulter. */
+  dj_locked_at: string | null;
   created_at: string;
   updated_at: string;
   state_seq: number | null;
@@ -83,7 +87,8 @@ export function engineId(env: Cloudflare.Env): string {
 }
 
 const HEAD_COLUMNS = `t.id, t.season_id, t.stage, t.name, t.city, t.head_seq, t.rev,
-  t.closure_status, t.dj_email, t.dj_code_expires_at, t.created_at, t.updated_at`;
+  t.closure_status, t.dj_email, t.dj_code_expires_at, (t.dj_code_hash IS NOT NULL) AS has_dj_code,
+  t.dj_locked_at, t.created_at, t.updated_at`;
 
 /** Lit un tournoi (404 s'il n'existe pas), avec son état gardé si `withState`. */
 export async function loadHead(
@@ -141,6 +146,8 @@ const CLOSED_MESSAGE =
   "Le tournoi est clôturé : plus aucune modification n'est possible tant que le responsable national ne l'a pas rouvert.";
 const DJ_AFTER_CLOSURE_MESSAGE =
   "Le tournoi a été clôturé : seul le responsable national peut encore le modifier.";
+const DJ_LOCKED_MESSAGE =
+  "Le responsable national a clôturé l'étape : le tournoi reste consultable, sans modification.";
 
 /** Contrôle de forme du corps d'une opération (400 ou 422). */
 export function parseOperation(body: Record<string, unknown>): JournalOperation {
@@ -333,6 +340,7 @@ export async function applyOperation(
   // Droits d'après l'état de clôture du journal tel qu'il est en base.
   if (role === "dj" && head.closure_status !== "open")
     throw forbidden(DJ_AFTER_CLOSURE_MESSAGE, "tournament_closed");
+  if (role === "dj" && head.dj_locked_at) throw forbidden(DJ_LOCKED_MESSAGE, "tournament_closed");
   if (head.closure_status === "closed" && removed > 0)
     throw forbidden(CLOSED_MESSAGE, "tournament_closed");
 
@@ -365,14 +373,14 @@ export async function applyOperation(
     db
       .prepare(
         `INSERT INTO journal_ops (tournament_id, user_id, role, at, base_seq, truncate_to, added,
-                                  removed, removed_events, head_seq)
+                                  removed, removed_events, head_seq, rev)
          SELECT ?1, ?3, ?4, ?5, ?6, ?7, ?8, ?9,
            (SELECT CASE WHEN count(*) = 0 OR sum(length(payload)) > 1500000 THEN NULL
                    ELSE json_group_array(json_object('seq', seq, 'type', type, 'at', at,
                                                      'payload', json(payload))) END
             FROM (SELECT seq, type, at, payload FROM tournament_events
                   WHERE tournament_id = ?1 AND seq > ?10 ORDER BY seq)),
-           ?11
+           ?11, ?2 + 1
          WHERE ${guard}`,
       )
       .bind(
@@ -382,7 +390,8 @@ export async function applyOperation(
         role,
         now,
         op.baseSeq,
-        op.truncateTo ?? null,
+        // Seule une vraie annulation est tracée comme telle : c'est elle que la lecture signale.
+        removed > 0 ? keepSeq : null,
         op.events.length,
         removed,
         keepSeq,
@@ -494,8 +503,8 @@ export async function createTournament(
     db
       .prepare(
         `INSERT INTO journal_ops (tournament_id, user_id, role, at, base_seq, truncate_to, added,
-                                  removed, removed_events, head_seq)
-         VALUES (?1, ?2, ?3, ?4, 0, NULL, ?5, 0, NULL, ?5)`,
+                                  removed, removed_events, head_seq, rev)
+         VALUES (?1, ?2, ?3, ?4, 0, NULL, ?5, 0, NULL, ?5, 1)`,
       )
       .bind(input.id, session.user.id, session.user.role, now, headSeq),
   ];

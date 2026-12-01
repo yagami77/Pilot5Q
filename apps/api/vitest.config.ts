@@ -23,6 +23,8 @@ export async function workersConfig(include: string[]) {
             TEST_MIGRATIONS: migrations,
             // Hachage volontairement léger dans les tests : seul le banc mesure le coût réel.
             PBKDF2_ITERATIONS: "1000",
+            // Code de première mise en service des tests (en production : un secret du Worker).
+            SETUP_CODE: "code-de-mise-en-service-des-tests",
           },
         },
       }),

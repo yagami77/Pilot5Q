@@ -28,6 +28,44 @@ function seasonId(value: string): string {
 
 export const seasons = new Hono<AppEnv>();
 
+/** Saisons enregistrées, la plus récente d'abord (sans leur document). */
+seasons.get("/", async (c) => {
+  await requireResponsable(c);
+  const { results } = await c.env.DB.prepare(
+    "SELECT id, version, updated_at, updated_by FROM seasons ORDER BY id DESC",
+  ).all<Omit<SeasonRow, "doc">>();
+  return c.json({
+    seasons: results.map((row) => ({
+      id: row.id,
+      version: row.version,
+      updatedAt: row.updated_at,
+      updatedBy: row.updated_by,
+    })),
+  });
+});
+
+/**
+ * Suppression d'une saison et de tout ce qui en dépend sur le serveur : ses tournois, leur
+ * journal, l'accès et les sessions de leurs directeurs de jeu. Sans retour possible.
+ */
+seasons.delete("/:id", async (c) => {
+  await requireResponsable(c);
+  const id = seasonId(c.req.param("id"));
+  const db = c.env.DB;
+  const mine = "tournament_id IN (SELECT id FROM tournaments WHERE season_id = ?1)";
+  const results = await db.batch([
+    db.prepare(`DELETE FROM sessions WHERE ${mine}`).bind(id),
+    db.prepare(`DELETE FROM journal_ops WHERE ${mine}`).bind(id),
+    db.prepare(`DELETE FROM tournament_states WHERE ${mine}`).bind(id),
+    db.prepare(`DELETE FROM tournament_events WHERE ${mine}`).bind(id),
+    db.prepare("DELETE FROM tournaments WHERE season_id = ?1").bind(id),
+    db.prepare("DELETE FROM seasons WHERE id = ?1").bind(id),
+  ]);
+  const tournaments = results[4]?.meta.changes ?? 0;
+  if (results[5]?.meta.changes !== 1 && tournaments === 0) throw notFound("Saison introuvable.");
+  return c.json({ ok: true, tournaments });
+});
+
 seasons.get("/:id", async (c) => {
   await requireResponsable(c);
   const row = await c.env.DB.prepare(

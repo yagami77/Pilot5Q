@@ -26,6 +26,8 @@ export interface CallOptions {
   /** Jeton de session à renvoyer dans le cookie. */
   session?: string | null;
   headers?: Record<string, string>;
+  /** Liaisons à remplacer pour cet appel (par exemple un secret absent). */
+  env?: Partial<Cloudflare.Env>;
 }
 
 /** Appelle l'API comme le ferait un navigateur sur le site. */
@@ -41,7 +43,8 @@ export async function call<T = Record<string, unknown>>(
     headers["Content-Type"] ??= "application/json";
     body = typeof options.body === "string" ? options.body : JSON.stringify(options.body);
   }
-  const response = await app.request(`${ORIGIN}${path}`, { method, headers, body }, env);
+  const bindings = options.env ? { ...env, ...options.env } : env;
+  const response = await app.request(`${ORIGIN}${path}`, { method, headers, body }, bindings);
   const text = await response.text();
   let parsed: unknown;
   try {

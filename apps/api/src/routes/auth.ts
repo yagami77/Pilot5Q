@@ -4,7 +4,7 @@
  */
 import { Hono } from "hono";
 
-import { burnVerification, configuredIterations, verifySecret } from "../crypto";
+import { burnVerification, configuredIterations, hashSecret, verifySecret } from "../crypto";
 import { ApiError, badRequest } from "../errors";
 import { clientIp, readJsonObject, requiredString, SMALL_BODY_BYTES } from "../http";
 import { assertNotBlocked, attemptKeys, clearAttempts, recordFailure } from "../ratelimit";
@@ -13,10 +13,13 @@ import {
   closeSession,
   DJ_SESSION_MS,
   openSession,
+  requireResponsable,
   requireSession,
   RESPONSABLE_SESSION_MS,
   sessionBody,
 } from "../session";
+
+import { newPassword } from "./setup";
 
 interface ResponsableRow {
   id: string;
@@ -136,6 +139,65 @@ auth.post("/dj", async (c) => {
     [clearAttempts(db, keys[0]!, now)],
   );
   return c.json(sessionBody(session));
+});
+
+/**
+ * Changement de mot de passe du responsable connecté : ancien + nouveau. Les autres sessions du
+ * compte sont fermées ; celle qui fait la demande reste ouverte. Deux hachages PBKDF2 dans la même
+ * requête (vérifier l'ancien, hacher le nouveau) : opération rare, la plus coûteuse de l'API.
+ */
+auth.post("/password", async (c) => {
+  const session = await requireResponsable(c);
+  const body = await readJsonObject(c, SMALL_BODY_BYTES);
+  const current = body.currentPassword;
+  if (typeof current !== "string" || current === "" || current.length > 1024)
+    throw badRequest("Le champ « currentPassword » est obligatoire.");
+  const next = newPassword(body.newPassword, "newPassword");
+  if (next === current)
+    throw badRequest("Le nouveau mot de passe doit être différent de l'ancien.");
+  const db = c.env.DB;
+  const now = Date.now();
+  const keys = attemptKeys("password", session.user.login, clientIp(c));
+  await assertNotBlocked(db, keys, now);
+  const user = await db
+    .prepare(
+      `SELECT id, login, display_name, password_hash, password_salt, password_iterations
+       FROM users WHERE id = ?1 AND role = 'responsable'`,
+    )
+    .bind(session.user.id)
+    .first<ResponsableRow>();
+  const ok =
+    user?.password_hash && user.password_salt && user.password_iterations
+      ? await verifySecret(current, {
+          hash: user.password_hash,
+          salt: user.password_salt,
+          iterations: user.password_iterations,
+        })
+      : false;
+  if (!ok) {
+    await recordFailure(db, keys, now);
+    throw invalidCredentials("Mot de passe actuel incorrect.");
+  }
+  const secret = await hashSecret(next, configuredIterations(c.env.PBKDF2_ITERATIONS));
+  await db.batch([
+    db
+      .prepare(
+        `UPDATE users SET password_hash = ?2, password_salt = ?3, password_iterations = ?4,
+                updated_at = ?5 WHERE id = ?1`,
+      )
+      .bind(
+        session.user.id,
+        secret.hash,
+        secret.salt,
+        secret.iterations,
+        new Date(now).toISOString(),
+      ),
+    db
+      .prepare("DELETE FROM sessions WHERE user_id = ?1 AND token_hash <> ?2")
+      .bind(session.user.id, session.tokenHash),
+    clearAttempts(db, keys[0]!, now),
+  ]);
+  return c.json({ ok: true });
 });
 
 auth.post("/logout", async (c) => {
