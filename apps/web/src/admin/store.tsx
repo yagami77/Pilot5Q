@@ -1,6 +1,10 @@
 /**
- * Store de la saison du responsable national : document en mémoire, sauvegarde automatique
- * dans IndexedDB (clés `pilot5q:season:*`).
+ * Store de la saison du responsable national : document en mémoire, enregistré automatiquement.
+ *
+ * - Session locale (mode local, compte de démonstration) : IndexedDB, clés `pilot5q:season:*`.
+ * - Session ouverte sur le serveur : le document est chargé et enregistré par `seasonSync.ts`
+ *   (`GET` / `PUT /api/seasons/:id` avec verrou de version, envoi regroupé, copie locale pour le
+ *   hors-ligne, conflit signalé sans rien écraser).
  */
 import {
   createContext,
@@ -13,6 +17,10 @@ import {
   type ReactNode,
 } from "react";
 
+import { useServerSession } from "@/auth/context";
+import { idbStore } from "@/auth/local";
+import { api } from "@/server/api";
+
 import {
   loadCurrentSeasonId,
   loadSeason,
@@ -21,6 +29,7 @@ import {
   saveSeason,
   type SeasonDocument,
 } from "./persistence";
+import { SeasonSync, type SeasonSyncSnapshot } from "./seasonSync";
 import { migrateSeason } from "./stage";
 
 export interface SeasonStore {
@@ -33,8 +42,17 @@ export interface SeasonStore {
   update: (fn: (doc: SeasonDocument) => SeasonDocument) => void;
   /** Remplace la saison ouverte. */
   open: (doc: SeasonDocument) => void;
-  /** Supprime la saison ouverte de ce navigateur. */
-  destroy: () => void;
+  /**
+   * Supprime la saison ouverte (de ce navigateur, ou du serveur avec ses tournois). Rend le
+   * message d'erreur si la suppression est refusée (serveur injoignable), null sinon.
+   */
+  destroy: () => Promise<string | null>;
+  /** Enregistrement sur le serveur (null : saison locale à ce navigateur). */
+  remote: SeasonSyncSnapshot | null;
+  /** Nouvel essai d'enregistrement sur le serveur. */
+  retry: () => void;
+  /** Referme l'avertissement de conflit (la version mise de côté est alors oubliée). */
+  dismissConflict: () => void;
 }
 
 const Ctx = createContext<SeasonStore | null>(null);
@@ -53,9 +71,50 @@ export function SeasonProvider({
   const [saving, setSaving] = useState(false);
   const [savedAt, setSavedAt] = useState<Date | null>(null);
   const dirty = useRef(false);
+  const server = useServerSession();
+  const engine = useRef<SeasonSync | null>(null);
+  const [remote, setRemote] = useState<SeasonSyncSnapshot | null>(null);
+
+  // Session serveur : la saison vient du serveur (ou de sa copie locale, hors ligne).
+  useEffect(() => {
+    if (!persist || !server) return;
+    let cancelled = false;
+    const sync = new SeasonSync({
+      api,
+      storage: idbStore,
+      onDoc: (next) => {
+        if (cancelled) return;
+        // Changement venu du serveur : ce n'est pas une modification à renvoyer.
+        dirty.current = false;
+        setDoc(next ? migrateSeason(next) : null);
+      },
+      onChange: (snapshot) => {
+        if (!cancelled) setRemote(snapshot);
+      },
+    });
+    engine.current = sync;
+    void sync.load().then((loaded) => {
+      if (cancelled) return;
+      setDoc(loaded ? migrateSeason(loaded) : null);
+      setReady(true);
+    });
+    const onOnline = () => void sync.flush();
+    const onVisible = () => {
+      if (document.visibilityState !== "hidden") void sync.refresh();
+    };
+    window.addEventListener("online", onOnline);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      cancelled = true;
+      sync.stop();
+      engine.current = null;
+      window.removeEventListener("online", onOnline);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [persist, server]);
 
   useEffect(() => {
-    if (!persist) return;
+    if (!persist || server) return;
     let cancelled = false;
     (async () => {
       const id = await loadCurrentSeasonId();
@@ -70,10 +129,15 @@ export function SeasonProvider({
     return () => {
       cancelled = true;
     };
-  }, [persist]);
+  }, [persist, server]);
 
   useEffect(() => {
     if (!persist || !ready || !doc || !dirty.current) return;
+    if (server) {
+      // Gardé sur l'appareil aussitôt, envoyé au serveur à la prochaine pause de saisie.
+      engine.current?.edit(doc);
+      return;
+    }
     let cancelled = false;
     setSaving(true);
     const timer = window.setTimeout(() => {
@@ -92,7 +156,7 @@ export function SeasonProvider({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [doc, persist, ready]);
+  }, [doc, persist, ready, server]);
 
   const update = useCallback((fn: (d: SeasonDocument) => SeasonDocument) => {
     dirty.current = true;
@@ -103,25 +167,47 @@ export function SeasonProvider({
     (next: SeasonDocument) => {
       dirty.current = true;
       setDoc(next);
-      if (persist) void saveCurrentSeasonId(next.id);
+      if (!persist) return;
+      // Session serveur : la saison y est créée tout de suite (version 0).
+      if (server) engine.current?.create(next);
+      else void saveCurrentSeasonId(next.id);
     },
-    [persist],
+    [persist, server],
   );
 
-  const destroy = useCallback(() => {
+  const destroy = useCallback(async () => {
     const current = doc?.id ?? null;
+    if (persist && server) {
+      const refused = (await engine.current?.remove()) ?? null;
+      if (refused) return refused;
+    }
     dirty.current = false;
     setDoc(null);
     setSavedAt(null);
-    if (persist) {
+    if (persist && !server) {
       void saveCurrentSeasonId(null);
       if (current) void removeSeason(current);
     }
-  }, [doc, persist]);
+    return null;
+  }, [doc, persist, server]);
+
+  const retry = useCallback(() => void engine.current?.flush(), []);
+  const dismissConflict = useCallback(() => engine.current?.dismissConflict(), []);
 
   const value = useMemo<SeasonStore>(
-    () => ({ ready, doc, saving, savedAt, update, open, destroy }),
-    [ready, doc, saving, savedAt, update, open, destroy],
+    () => ({
+      ready,
+      doc,
+      saving: server ? remote?.state === "saving" || remote?.state === "pending" : saving,
+      savedAt: server ? (remote?.savedAt ? new Date(remote.savedAt) : null) : savedAt,
+      update,
+      open,
+      destroy,
+      remote: server ? remote : null,
+      retry,
+      dismissConflict,
+    }),
+    [ready, doc, saving, savedAt, update, open, destroy, server, remote, retry, dismissConflict],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

@@ -1,4 +1,7 @@
-/** Barre haute : marque, tournoi, état d'enregistrement, annulation, utilisateur. */
+/**
+ * Barre haute : marque, tournoi, état d'enregistrement, annulation, utilisateur. Tournoi suivi
+ * sur le serveur : l'état d'enregistrement laisse la place à l'indicateur de synchronisation.
+ */
 import { Home, Info, UserRound, Waypoints } from "lucide-react";
 import { Link, useLocation } from "react-router";
 
@@ -9,11 +12,12 @@ import { useTournament } from "@/store/tournament";
 import { NotificationBell } from "./NotificationBell";
 
 import { BrandLogo, BrandMark } from "./Brand";
+import { SyncBadge } from "./SyncBadge";
 import { cx } from "./ui";
 import { UndoMenu } from "./UndoMenu";
 
 export function TopBar() {
-  const { state, savedAt, saving, events } = useTournament();
+  const { state, savedAt, saving, events, sync } = useTournament();
   const [role] = useRole();
   const location = useLocation();
   // Les primes ne sont plus un lien permanent de la barre haute (retours du 11 novembre) : elles
@@ -89,19 +93,23 @@ export function TopBar() {
               <NotificationBell />
             </nav>
           ) : null}
-          <span
-            className="bg-surface-2 border-line text-ink-muted flex items-center gap-[7px] rounded-full border px-2.5 py-1.5 text-[12px]"
-            title={saving ? "Enregistrement…" : savedLabel}
-          >
-            <i
-              className={cx(
-                "size-[7px] rounded-full",
-                saving ? "bg-gold" : "bg-ok animate-pulse-dot",
-              )}
-              aria-hidden="true"
-            />
-            <span className="hidden 2xl:inline">{saving ? "Enregistrement…" : savedLabel}</span>
-          </span>
+          {sync ? (
+            <SyncBadge />
+          ) : (
+            <span
+              className="bg-surface-2 border-line text-ink-muted flex items-center gap-[7px] rounded-full border px-2.5 py-1.5 text-[12px]"
+              title={saving ? "Enregistrement…" : savedLabel}
+            >
+              <i
+                className={cx(
+                  "size-[7px] rounded-full",
+                  saving ? "bg-gold" : "bg-ok animate-pulse-dot",
+                )}
+                aria-hidden="true"
+              />
+              <span className="hidden 2xl:inline">{saving ? "Enregistrement…" : savedLabel}</span>
+            </span>
+          )}
           <UndoMenu />
           <Link
             to="/"

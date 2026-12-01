@@ -91,7 +91,7 @@ export function RequireCockpit({ children }: { children: ReactNode }) {
   const closed =
     Boolean(cockpit.closure) ||
     Boolean(cockpit.reopening) ||
-    (session.role === "dj" && session.readOnly);
+    (session.role === "dj" && (session.readOnly || Boolean(cockpit.sync?.djLockedAt)));
   return (
     <>
       {children}

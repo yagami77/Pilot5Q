@@ -2,6 +2,10 @@
  * Fenêtre de connexion : responsable (identifiant + mot de passe) ou directeur de jeu (email +
  * code à 6 chiffres). Ouverture animée, focus piégé dans la fenêtre, Échap pour fermer, erreurs
  * annoncées aux lecteurs d'écran.
+ *
+ * En mode serveur, tant qu'aucun responsable n'existe, l'accès du responsable montre à la place
+ * l'écran « Première mise en service » (code de mise en service, identifiant, nom, mot de passe
+ * saisi deux fois) : le mot de passe ne transite nulle part ailleurs.
  */
 import {
   AlertCircle,
@@ -14,6 +18,7 @@ import {
   Mail,
   ShieldCheck,
   Sparkles,
+  UserRound,
   Whistle,
   X,
 } from "lucide-react";
@@ -26,7 +31,9 @@ import { Button, cx } from "@/components/ui";
 import { nice } from "@/lib/format";
 import { replay } from "@/lib/engine";
 import { dayStatuses } from "@/lib/tournament";
+import { errorMessage } from "@/server/api";
 import { saveCurrentId, loadEvents } from "@/store/persistence";
+import { prepareRemoteTournament } from "@/store/remote";
 import { useTournament } from "@/store/tournament";
 import { currentDay } from "@/views/Cockpit";
 
@@ -52,6 +59,16 @@ export async function enterDjTournament(
   if (cockpit.id === session.tournamentId) {
     go(`/${dayPath(cockpit.state)}`);
     return null;
+  }
+  if (session.server) {
+    // Tournoi du serveur : sa copie est mise en place sur l'appareil, puis la page se recharge.
+    try {
+      const events = await prepareRemoteTournament(session.tournamentId);
+      window.location.assign(`${import.meta.env.BASE_URL}${dayPath(replay(events))}`);
+      return null;
+    } catch (error) {
+      return errorMessage(error, "Votre tournoi n'a pas pu être chargé depuis le serveur.");
+    }
   }
   const events = await loadEvents(session.tournamentId);
   if (events.length === 0) {
@@ -138,8 +155,11 @@ function Dialog({
     }
   };
 
+  const { mode, setup } = useAuth();
   const responsable = kind === "responsable";
   const Icon = responsable ? ShieldCheck : Whistle;
+  /** Serveur sans aucun responsable : l'accès du responsable devient la mise en service. */
+  const firstSetup = responsable && mode === "server" && Boolean(setup?.needsSetup);
 
   return (
     <motion.div
@@ -190,25 +210,40 @@ function Dialog({
             <Icon className="size-6" aria-hidden="true" />
           </motion.span>
           <div className="eyebrow mt-3">
-            {responsable ? "Accès Responsable" : "Accès Directeur de jeu"}
+            {firstSetup
+              ? "Première mise en service"
+              : responsable
+                ? "Accès Responsable"
+                : "Accès Directeur de jeu"}
           </div>
           <h2 id={titleId} className="mt-0.5 text-[22px] font-extrabold tracking-[-0.02em]">
-            {responsable ? "Espace du responsable national" : "Mon tournoi"}
+            {firstSetup
+              ? "Créer le compte du responsable national"
+              : responsable
+                ? "Espace du responsable national"
+                : "Mon tournoi"}
           </h2>
           <p className="text-ink-muted mt-1 text-[13px]">
-            {responsable
-              ? "Saison, calendrier, clubs, base joueurs, inscriptions, ouverture des TN et clôture."
-              : "Saisissez l'email et le code à 6 chiffres reçus dans l'email d'activation du responsable national."}
+            {firstSetup
+              ? "Aucun responsable n'existe encore sur ce serveur. Le code de mise en service vous a été remis par le coordinateur du site."
+              : responsable
+                ? "Saison, calendrier, clubs, base joueurs, inscriptions, ouverture des TN et clôture."
+                : "Saisissez l'email et le code à 6 chiffres reçus dans l'email d'activation du responsable national."}
           </p>
-          {responsable ? (
+          {firstSetup ? (
+            <SetupForm onDone={onClose} available={Boolean(setup?.available)} />
+          ) : responsable ? (
             <ResponsableForm onDone={onClose} redirectTo={redirectTo} />
           ) : (
             <DjForm onDone={onClose} initialEmail={initialEmail} />
           )}
           <p className="text-ink-muted mt-4 flex items-start gap-1.5 text-[11.5px] leading-[1.45]">
             <Lock className="mt-px size-3.5 shrink-0" aria-hidden="true" />
-            Connexion locale à ce navigateur, pour le prototype : la sécurité réelle (comptes, envoi
-            des codes, sessions) arrivera avec le serveur.
+            {mode === "server"
+              ? firstSetup
+                ? "Le mot de passe n'est saisi qu'ici : il est envoyé au serveur par une connexion chiffrée et n'y est gardé que haché."
+                : "Connexion au serveur Pilot5Q, par une liaison chiffrée. Le compte et les accès de démonstration restent dans ce navigateur : rien n'en est envoyé au serveur."
+              : "Connexion locale à ce navigateur : cette adresse n'a pas de serveur, rien n'est partagé avec d'autres appareils."}
           </p>
         </div>
       </motion.div>
@@ -294,10 +329,129 @@ function Submit({ pending, children }: { pending: boolean; children: React.React
   );
 }
 
+/* ---------- Première mise en service ---------- */
+
+function SetupForm({ onDone, available }: { onDone: () => void; available: boolean }) {
+  const { completeSetup } = useAuth();
+  const navigate = useNavigate();
+  const [code, setCode] = useState("");
+  const [login, setLogin] = useState("");
+  const [displayName, setDisplayName] = useState("");
+  const [password, setPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [show, setShow] = useState(false);
+  const [error, setError] = useState("");
+  const [nonce, setNonce] = useState(0);
+  const [pending, setPending] = useState(false);
+  const first = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    first.current?.focus();
+  }, []);
+
+  const fail = (message: string) => {
+    setError(message);
+    setNonce((n) => n + 1);
+  };
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!code.trim() || !login.trim() || !displayName.trim() || !password)
+      return fail("Tous les champs sont obligatoires.");
+    if (login.trim().toLowerCase() === DEMO_ACCOUNT.username)
+      return fail(
+        "L'identifiant « responsable » est réservé au compte de démonstration : choisissez-en un autre.",
+      );
+    if (password.length < 12) return fail("Le mot de passe doit compter au moins 12 caractères.");
+    if (password !== confirm)
+      return fail("Les deux saisies du mot de passe ne sont pas identiques.");
+    setPending(true);
+    const r = await completeSetup({ code, login, displayName, password });
+    setPending(false);
+    if (!r.ok) return fail(r.message);
+    onDone();
+    void navigate("/responsable");
+  };
+
+  const toggle = (
+    <button
+      type="button"
+      className="text-ink-muted hover:text-brand"
+      onClick={() => setShow(!show)}
+      aria-label={show ? "Masquer le mot de passe" : "Afficher le mot de passe"}
+    >
+      {show ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+    </button>
+  );
+
+  return (
+    <form className="mt-4 flex flex-col gap-3" onSubmit={(e) => void submit(e)} noValidate>
+      {available ? null : (
+        <div
+          role="status"
+          className="bg-gold-soft text-gold-ink rounded-[12px] px-3 py-2.5 text-[12.5px]"
+        >
+          Le code de mise en service n'a pas encore été posé sur le serveur : la création du compte
+          sera refusée tant que le coordinateur du site ne l'a pas fait.
+        </div>
+      )}
+      <TextField
+        label="Code de mise en service"
+        icon={KeyRound}
+        inputRef={first}
+        autoComplete="off"
+        value={code}
+        error={Boolean(error) && !code.trim()}
+        onChange={(e) => setCode(e.target.value)}
+      />
+      <TextField
+        label="Identifiant"
+        icon={ShieldCheck}
+        autoComplete="username"
+        autoCapitalize="none"
+        value={login}
+        error={Boolean(error) && !login.trim()}
+        onChange={(e) => setLogin(e.target.value)}
+        placeholder="prenom.nom"
+      />
+      <TextField
+        label="Nom affiché"
+        icon={UserRound}
+        autoComplete="name"
+        value={displayName}
+        error={Boolean(error) && !displayName.trim()}
+        onChange={(e) => setDisplayName(e.target.value)}
+        placeholder="Prénom Nom"
+      />
+      <TextField
+        label="Mot de passe (12 caractères au moins)"
+        icon={Lock}
+        type={show ? "text" : "password"}
+        autoComplete="new-password"
+        value={password}
+        error={Boolean(error) && password.length < 12}
+        onChange={(e) => setPassword(e.target.value)}
+        trailing={toggle}
+      />
+      <TextField
+        label="Mot de passe, une seconde fois"
+        icon={Lock}
+        type={show ? "text" : "password"}
+        autoComplete="new-password"
+        value={confirm}
+        error={Boolean(error) && confirm !== password}
+        onChange={(e) => setConfirm(e.target.value)}
+      />
+      <ErrorLine message={error} nonce={nonce} />
+      <Submit pending={pending}>Créer le compte et entrer</Submit>
+    </form>
+  );
+}
+
 /* ---------- Responsable ---------- */
 
 function ResponsableForm({ onDone, redirectTo }: { onDone: () => void; redirectTo: string }) {
-  const { loginResponsable, provider } = useAuth();
+  const { loginResponsable, mode, local } = useAuth();
   const navigate = useNavigate();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -310,8 +464,9 @@ function ResponsableForm({ onDone, redirectTo }: { onDone: () => void; redirectT
 
   useEffect(() => {
     first.current?.focus();
-    void provider.listAccounts().then((list) => setDemo(list.some((a) => a.demo)));
-  }, [provider]);
+    // Le compte de démonstration est toujours celui de ce navigateur, jamais du serveur.
+    void local.listAccounts().then((list) => setDemo(list.some((a) => a.demo)));
+  }, [local]);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -333,9 +488,9 @@ function ResponsableForm({ onDone, redirectTo }: { onDone: () => void; redirectT
         <div className="bg-gold-soft text-gold-ink flex flex-wrap items-center gap-x-3 gap-y-1 rounded-[12px] px-3 py-2.5 text-[12.5px]">
           <Sparkles className="size-4 shrink-0" aria-hidden="true" />
           <span className="min-w-0 flex-1">
-            <b>Compte de démonstration</b> · identifiant{" "}
-            <code className="font-mono font-bold">{DEMO_ACCOUNT.username}</code> · mot de passe{" "}
-            <code className="font-mono font-bold">{DEMO_ACCOUNT.password}</code>
+            <b>Compte de démonstration{mode === "server" ? " (dans ce navigateur)" : ""}</b> ·
+            identifiant <code className="font-mono font-bold">{DEMO_ACCOUNT.username}</code> · mot
+            de passe <code className="font-mono font-bold">{DEMO_ACCOUNT.password}</code>
           </span>
           <button
             type="button"
@@ -466,7 +621,7 @@ function CodeInput({
 }
 
 function DjForm({ onDone, initialEmail }: { onDone: () => void; initialEmail: string }) {
-  const { loginDj, logout, provider } = useAuth();
+  const { loginDj, logout, mode, local } = useAuth();
   const cockpit = useTournament();
   const navigate = useNavigate();
   const [email, setEmail] = useState(initialEmail);
@@ -480,8 +635,12 @@ function DjForm({ onDone, initialEmail }: { onDone: () => void; initialEmail: st
 
   useEffect(() => {
     (initialEmail ? codeRef : emailRef).current?.focus();
-    void provider.listDjAccess().then(setDemoAccess);
-  }, [provider, initialEmail]);
+    // Accès ouverts par le compte de démonstration : ceux de ce navigateur, jamais du serveur.
+    void local
+      .listDjAccess()
+      .then(setDemoAccess)
+      .catch(() => undefined);
+  }, [local, initialEmail]);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -553,7 +712,8 @@ function DjForm({ onDone, initialEmail }: { onDone: () => void; initialEmail: st
       ) : (
         <p className="text-ink-muted text-[12px]">
           Pas encore de code ? Il est généré par le responsable national à l'ouverture du TN (bouton
-          « Ouvrir le TN au DJ »).
+          « Ouvrir le TN au DJ »)
+          {mode === "server" ? ", qui vous le transmet avec votre email." : "."}
         </p>
       )}
     </form>

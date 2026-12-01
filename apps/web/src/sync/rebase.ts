@@ -95,9 +95,27 @@ export function diffOp(
   };
 }
 
-/** Nombre d'actions d'une opération, pour l'affichage (« 3 en attente ») : une annulation compte pour une. */
-export function opActions(op: PendingOp): number {
-  return op.events.length + (op.truncateTo !== undefined ? 1 : 0);
+/**
+ * Nombre de saisies que représentent des événements, pour l'affichage (« 3 en attente ») : le
+ * score d'un match compte pour une saisie, même s'il a été tapé en deux temps (un joueur, puis
+ * l'autre) et occupe donc deux événements.
+ */
+export function countEntries(events: TournamentEvent[]): number {
+  const matches = new Set<string>();
+  let others = 0;
+  for (const e of events) {
+    if (e.type === "score.entered") matches.add(`${e.payload.phase}|${e.payload.matchId}`);
+    else others++;
+  }
+  return matches.size + others;
+}
+
+/** Saisies en attente dans une file : chaque annulation compte pour une. */
+export function pendingEntries(queue: PendingOp[]): number {
+  return (
+    countEntries(queue.flatMap((op) => op.events)) +
+    queue.filter((op) => op.truncateTo !== undefined).length
+  );
 }
 
 /* ---------- Règle de conflit ---------- */

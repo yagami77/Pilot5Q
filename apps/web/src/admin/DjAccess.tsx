@@ -3,7 +3,7 @@
  * au DJ avec génération du code à 6 chiffres, email d'activation prêt à copier, statut (non
  * ouvert / ouvert / clôturé) et régénération du code.
  */
-import type { DjContact, Player, Stage } from "@pilot5q/domain";
+import type { DjContact, Player, Stage, TournamentEvent } from "@pilot5q/domain";
 import { normalizeLicence } from "@pilot5q/domain";
 import {
   ArrowRight,
@@ -22,11 +22,12 @@ import { AnimatePresence, motion } from "motion/react";
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router";
 
-import { useAuth } from "@/auth/context";
+import { useAuth, useServerSession } from "@/auth/context";
 import type { DjAccess } from "@/auth/provider";
 import { useToast } from "@/components/Toast";
 import { Banner, Button, Chip, cx } from "@/components/ui";
 import { clubShort, nice } from "@/lib/format";
+import { errorMessage } from "@/server/api";
 import { useTournament } from "@/store/tournament";
 
 import { djActivationMail, djLoginLink, formatCode } from "./convocations";
@@ -60,12 +61,16 @@ export function DjStatusChip({ stage }: { stage: Stage }) {
 }
 
 /** Accès du DJ enregistré pour l'étape (relu après chaque action). */
-function useDjAccess(stageId: string): [DjAccess | null, () => Promise<void>] {
+function useDjAccess(
+  stageId: string,
+  tournamentId: string | null | undefined,
+): [DjAccess | null, () => Promise<void>] {
   const { provider } = useAuth();
   const [access, setAccess] = useState<DjAccess | null>(null);
   const reload = useCallback(
-    async () => setAccess(await provider.getDjAccess(stageId)),
-    [provider, stageId],
+    // Serveur injoignable : l'accès n'est pas connu pour l'instant.
+    async () => setAccess(await provider.getDjAccess(stageId, tournamentId).catch(() => null)),
+    [provider, stageId, tournamentId],
   );
   useEffect(() => {
     void reload();
@@ -77,10 +82,14 @@ export function DjSection({ stage, accepted }: { stage: Stage; accepted: Player[
   const doc = useSeasonDoc();
   const { update } = useSeason();
   const { provider } = useAuth();
+  const server = useServerSession();
   const cockpit = useTournament();
   const toast = useToast();
   const navigate = useNavigate();
-  const [access, reload] = useDjAccess(stage.id);
+  const [access, reload] = useDjAccess(stage.id, stage.tournamentId);
+  /** Code que le serveur vient de donner : il ne le redonnera pas. */
+  const [issued, setIssued] = useState<DjAccess | null>(null);
+  const shown = issued && issued.tournamentId === stage.tournamentId ? issued : access;
   const dj: DjContact = stage.dj ?? {
     ...EMPTY,
     licence: stage.djLicence ?? "",
@@ -116,7 +125,7 @@ export function DjSection({ stage, accepted }: { stage: Stage; accepted: Player[
       "billards et dates de l'étape (calendrier)",
   ].filter(Boolean) as string[];
 
-  const issue = async (tournamentId: string) =>
+  const issue = async (tournamentId: string, events?: TournamentEvent[]) =>
     provider.issueDjAccess({
       stageId: stage.id,
       stageName: `${stage.name} ${stage.season}`,
@@ -124,6 +133,8 @@ export function DjSection({ stage, accepted }: { stage: Stage; accepted: Player[
       seasonId: doc.id,
       tournamentId,
       dj: { ...dj, name: dj.name.trim().toUpperCase(), email: dj.email.trim() },
+      stage: stage.number,
+      events,
     });
 
   const open = async () => {
@@ -133,9 +144,26 @@ export function DjSection({ stage, accepted }: { stage: Stage; accepted: Player[
     }
     setBusy(true);
     const id = `${stage.id}-${Date.now().toString(36)}`;
-    cockpit.open(id, openingEvents(doc, stage, accepted));
-    await issue(id);
     const now = new Date().toISOString();
+    try {
+      if (server) {
+        // Le tournoi est créé sur le serveur avec son journal initial et l'accès du DJ ; le code
+        // à 6 chiffres vient du serveur, qui ne le donne que dans cette réponse.
+        const events = openingEvents(doc, stage, accepted).map(
+          (e) => ({ ...e, at: now }) as TournamentEvent,
+        );
+        setIssued(await issue(id, events));
+        // Le cockpit suit alors le journal du serveur (retenté plus tard si le réseau flanche).
+        await cockpit.openRemote(id).catch(() => undefined);
+      } else {
+        cockpit.open(id, openingEvents(doc, stage, accepted));
+        await issue(id);
+      }
+    } catch (e) {
+      setBusy(false);
+      toast(errorMessage(e, "Ouverture impossible : le serveur n'a pas répondu."));
+      return;
+    }
     update((d) =>
       withStageDerived(
         {
@@ -163,12 +191,20 @@ export function DjSection({ stage, accepted }: { stage: Stage; accepted: Player[
   const regenerate = async () => {
     if (
       !window.confirm(
-        "Générer un nouveau code ? L'ancien cessera de fonctionner (une session déjà ouverte reste valide).",
+        server
+          ? "Générer un nouveau code ? L'ancien cessera de fonctionner et le directeur de jeu devra se reconnecter avec le nouveau."
+          : "Générer un nouveau code ? L'ancien cessera de fonctionner (une session déjà ouverte reste valide).",
       )
     )
       return;
-    if (access) await provider.regenerateDjCode(stage.id);
-    else if (stage.tournamentId) await issue(stage.tournamentId);
+    try {
+      if (server) setIssued(await provider.regenerateDjCode(stage.id, stage.tournamentId));
+      else if (access) await provider.regenerateDjCode(stage.id);
+      else if (stage.tournamentId) await issue(stage.tournamentId);
+    } catch (e) {
+      toast(errorMessage(e, "Le code n'a pas pu être régénéré."));
+      return;
+    }
     await reload();
     toast("Nouveau code généré : renvoyez l'email d'activation");
   };
@@ -176,11 +212,19 @@ export function DjSection({ stage, accepted }: { stage: Stage; accepted: Player[
   const unopen = async () => {
     if (
       !window.confirm(
-        "Retirer l'ouverture ? Le code du DJ cesse de fonctionner et l'étape revient à la préparation. Le tournoi reste enregistré dans ce navigateur.",
+        server
+          ? "Retirer l'ouverture ? Le code du DJ cesse de fonctionner, sa session est fermée et l'étape revient à la préparation. Le tournoi reste enregistré sur le serveur."
+          : "Retirer l'ouverture ? Le code du DJ cesse de fonctionner et l'étape revient à la préparation. Le tournoi reste enregistré dans ce navigateur.",
       )
     )
       return;
-    await provider.revokeDjAccess(stage.id);
+    try {
+      await provider.revokeDjAccess(stage.id, stage.tournamentId);
+    } catch (e) {
+      toast(errorMessage(e, "L'ouverture n'a pas pu être retirée."));
+      return;
+    }
+    setIssued(null);
     update((d) => ({
       ...d,
       stages: d.stages.map((s) =>
@@ -276,7 +320,9 @@ export function DjSection({ stage, accepted }: { stage: Stage; accepted: Player[
             <p className="text-ink-muted text-[12px]">
               {missing.length > 0
                 ? `À compléter : ${missing.join(", ")}.`
-                : "Crée le tournoi dans le cockpit (billards, paramètres, liste ordonnée) et génère le code à 6 chiffres du DJ."}
+                : server
+                  ? "Crée le tournoi sur le serveur (billards, paramètres, liste ordonnée) et génère le code à 6 chiffres du DJ, qui s'y connecte depuis son propre appareil."
+                  : "Crée le tournoi dans le cockpit (billards, paramètres, liste ordonnée) et génère le code à 6 chiffres du DJ."}
               {cockpit.id && cockpit.state.info
                 ? ` Le cockpit de ce navigateur affiche « ${cockpit.state.info.name} · ${cockpit.state.info.city} » : il restera enregistré.`
                 : ""}
@@ -322,7 +368,8 @@ export function DjSection({ stage, accepted }: { stage: Stage; accepted: Player[
           >
             <AccessPanel
               stage={stage}
-              access={access}
+              access={shown}
+              server={server}
               accepted={accepted.length}
               onRegenerate={() => void regenerate()}
             />
@@ -336,11 +383,14 @@ export function DjSection({ stage, accepted }: { stage: Stage; accepted: Player[
 function AccessPanel({
   stage,
   access,
+  server,
   accepted,
   onRegenerate,
 }: {
   stage: Stage;
   access: DjAccess | null;
+  /** Session serveur : le code n'est connu qu'au moment où le serveur le génère. */
+  server: boolean;
   accepted: number;
   onRegenerate: () => void;
 }) {
@@ -361,12 +411,47 @@ function AccessPanel({
           )
         }
       >
-        Aucun code de connexion enregistré dans ce navigateur pour ce tournoi.
+        {server
+          ? "Aucun code de connexion en service pour ce tournoi sur le serveur."
+          : "Aucun code de connexion enregistré dans ce navigateur pour ce tournoi."}
       </Banner>
     );
   }
+  if (!access.code) {
+    // Le serveur ne garde qu'une empreinte du code : il ne peut pas le réafficher.
+    return (
+      <div className="border-line flex flex-col gap-3 rounded-[14px] border p-4">
+        <div className="eyebrow flex items-center gap-1.5">
+          <ShieldCheck className="size-3.5" aria-hidden="true" />
+          Code du directeur de jeu
+        </div>
+        <p className="text-[13px]">
+          Un code est en service pour <b>{access.dj.email}</b>. Il n'est affiché qu'une seule fois,
+          au moment où il est généré : le serveur n'en garde qu'une empreinte.
+        </p>
+        {closed ? (
+          <Banner icon={Lock} tone="green" className="mt-0">
+            Tournoi clôturé : le DJ peut encore se connecter, en lecture seule.
+          </Banner>
+        ) : (
+          <div className="flex flex-wrap items-center gap-2">
+            <Button size="sm" icon={RefreshCw} onClick={onRegenerate}>
+              Régénérer le code
+            </Button>
+            <span className="text-ink-muted text-[12px]">
+              Code perdu ? Le nouveau remplace l'ancien et ferme la session du DJ.
+            </span>
+          </div>
+        )}
+      </div>
+    );
+  }
+  // Le serveur ne connaît du DJ que son email : nom, licence et téléphone viennent de l'étape.
+  const identity = access.dj.name
+    ? access.dj
+    : { ...access.dj, ...stage.dj, email: access.dj.email };
   const link = djLoginLink(window.location.origin, import.meta.env.BASE_URL, access.dj.email);
-  const mail = djActivationMail(stage, access.dj, link, access.code, accepted);
+  const mail = djActivationMail(stage, identity, link, access.code, accepted);
   const copy = async (text: string, what: string) => {
     const ok = await copyText(text);
     toast(ok ? `${what} copié` : "Copie impossible dans ce navigateur");
@@ -404,6 +489,11 @@ function AccessPanel({
           <div className="text-ink-muted mt-1 text-[11.5px]">
             généré le {frDateTime(access.issuedAt)} · {access.dj.email}
           </div>
+          {server ? (
+            <div className="text-gold-ink mt-1 max-w-[36ch] text-[11.5px] font-semibold">
+              Transmettez-le maintenant : il ne sera plus affiché une fois cette page quittée.
+            </div>
+          ) : null}
         </div>
         <div className="ml-auto flex flex-wrap gap-2">
           <Button
@@ -454,7 +544,9 @@ function AccessPanel({
           </Button>
         </div>
         <p className="text-ink-muted mt-2 text-[11.5px]">
-          Envoi automatique de l'email et lien de connexion sans code : à venir avec le serveur.
+          {server
+            ? "Envoi automatique de l'email d'activation : à venir."
+            : "Envoi automatique de l'email et lien de connexion sans code : à venir avec le serveur."}
         </p>
       </div>
     </div>

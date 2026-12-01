@@ -12,10 +12,30 @@ import { ROLE_LABELS } from "./role";
 import { useSeason } from "./store";
 
 export function AdminTopBar() {
-  const { doc, saving, savedAt } = useSeason();
+  const { doc, saving, savedAt, remote, retry } = useSeason();
   const { session, logout } = useAuth();
   const navigate = useNavigate();
   const who = session?.role === "responsable" ? session.displayName : ROLE_LABELS.responsable;
+  // Session serveur : l'état est celui de l'enregistrement sur le serveur.
+  const stuck =
+    remote?.state === "offline" || remote?.state === "blocked" || remote?.state === "error";
+  const label = remote
+    ? remote.state === "saving" || remote.state === "pending"
+      ? "Enregistrement…"
+      : remote.state === "offline"
+        ? "Hors ligne · modifications gardées sur cet appareil"
+        : remote.state === "blocked"
+          ? "Session expirée · modifications gardées"
+          : remote.state === "error"
+            ? "Enregistrement refusé"
+            : savedAt
+              ? `Enregistré sur le serveur · ${clock(savedAt)}`
+              : "Synchronisé"
+    : saving
+      ? "Enregistrement…"
+      : savedAt
+        ? `Enregistré · ${clock(savedAt)}`
+        : "Prêt";
   return (
     <header className="no-print bg-surface/85 border-line sticky top-0 z-30 border-b backdrop-blur-[14px] backdrop-saturate-[1.4]">
       <div className="mx-auto flex max-w-[1440px] flex-wrap items-center gap-x-[18px] gap-y-2 px-4 py-2.5">
@@ -39,15 +59,28 @@ export function AdminTopBar() {
         </div>
         <div className="ml-auto flex items-center gap-2.5">
           {doc ? (
-            <span className="bg-surface-2 border-line text-ink-muted flex items-center gap-[7px] rounded-full border px-2.5 py-1.5 text-[12px]">
+            <span
+              className="bg-surface-2 border-line text-ink-muted flex items-center gap-[7px] rounded-full border px-2.5 py-1.5 text-[12px]"
+              title={remote?.message ?? undefined}
+              role="status"
+            >
               <i
                 className={cx(
                   "size-[7px] rounded-full",
-                  saving ? "bg-gold" : "bg-ok animate-pulse-dot",
+                  stuck ? "bg-alert" : saving ? "bg-gold" : "bg-ok animate-pulse-dot",
                 )}
                 aria-hidden="true"
               />
-              {saving ? "Enregistrement…" : savedAt ? `Enregistré · ${clock(savedAt)}` : "Prêt"}
+              {label}
+              {stuck ? (
+                <button
+                  type="button"
+                  onClick={retry}
+                  className="text-brand font-semibold underline-offset-2 hover:underline"
+                >
+                  Réessayer
+                </button>
+              ) : null}
             </span>
           ) : null}
           <Link

@@ -29,8 +29,9 @@ import {
   applyOp,
   applyQueue,
   commonPrefix,
+  countEntries,
   diffOp,
-  opActions,
+  pendingEntries,
   queueFits,
   rebase,
   type PendingOp,
@@ -120,7 +121,7 @@ export interface SyncBlock {
 /** État de la synchronisation, pour l'indicateur de la barre du haut. */
 export interface SyncSnapshot {
   state: SyncState;
-  /** Actions en attente d'envoi (une annulation compte pour une). */
+  /** Saisies en attente d'envoi (le score d'un match compte pour une, une annulation aussi). */
   pending: number;
   parked: ParkedBatch[];
   /** Saisies mises de côté, toutes mises de côté confondues. */
@@ -265,7 +266,7 @@ export class JournalSync {
   }
 
   snapshot(): SyncSnapshot {
-    const pending = this.rec.queue.reduce((n, op) => n + opActions(op), 0);
+    const pending = pendingEntries(this.rec.queue);
     const state: SyncState = this.block
       ? "blocked"
       : this.transportState === "offline" || this.transportState === "error"
@@ -278,7 +279,7 @@ export class JournalSync {
       pending,
       parked: this.rec.parked,
       parkedCount: this.rec.parked.reduce(
-        (n, b) => n + b.events.length + (b.undone > 0 ? 1 : 0),
+        (n, b) => n + countEntries(b.events) + (b.undone > 0 ? 1 : 0),
         0,
       ),
       block: this.block

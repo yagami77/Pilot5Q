@@ -45,8 +45,15 @@ export default tseslint.config(
     },
   },
   {
-    // Scripts et configs Node
-    files: ["**/*.config.{js,ts}", "**/scripts/**/*.{js,mjs,ts}"],
+    // Service worker de l'application web (réouverture hors ligne)
+    files: ["apps/web/public/sw.js"],
+    languageOptions: {
+      globals: { ...globals.serviceworker },
+    },
+  },
+  {
+    // Scripts et configs Node (parcours de bout en bout compris)
+    files: ["**/*.config.{js,ts}", "**/scripts/**/*.{js,mjs,ts}", "**/e2e/**/*.{js,mjs}"],
     languageOptions: {
       globals: { ...globals.node },
     },

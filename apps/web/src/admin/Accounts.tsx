@@ -1,19 +1,130 @@
 /**
- * Comptes des responsables nationaux, stockés dans ce navigateur (implémentation locale de
- * l'authentification) : liste, ajout, changement de mot de passe. Avec le serveur, les comptes
- * seront partagés et les mots de passe hachés côté serveur.
+ * Comptes des responsables nationaux.
+ *
+ * - Session locale : comptes stockés dans ce navigateur (liste, ajout, changement de mot de
+ *   passe), sans protection réelle.
+ * - Session ouverte sur le serveur : le compte du responsable connecté, et le changement de son
+ *   mot de passe (ancien + nouveau saisi deux fois, `POST /api/auth/password`).
  */
 import { KeyRound, ShieldCheck, UserPlus } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 
-import { useAuth } from "@/auth/context";
+import { useAuth, useServerSession } from "@/auth/context";
 import type { ResponsableAccount } from "@/auth/provider";
 import { useToast } from "@/components/Toast";
 import { Avatar, Button, Card, Chip } from "@/components/ui";
 
 import { Field, Input, frDateTime } from "./ui";
 
+/** Compte du responsable connecté au serveur : changement de mot de passe. */
+function ServerAccountCard() {
+  const { provider, session } = useAuth();
+  const toast = useToast();
+  const [current, setCurrent] = useState("");
+  const [next, setNext] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  if (session?.role !== "responsable") return null;
+
+  const change = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!current || !next) return setError("Saisissez le mot de passe actuel et le nouveau.");
+    if (next.length < 12)
+      return setError("Le nouveau mot de passe doit compter au moins 12 caractères.");
+    if (next !== confirm)
+      return setError("Les deux saisies du nouveau mot de passe ne sont pas identiques.");
+    setBusy(true);
+    try {
+      await provider.changePassword(session.username, next, current);
+      setCurrent("");
+      setNext("");
+      setConfirm("");
+      setError("");
+      toast("Mot de passe modifié : les autres appareils connectés à ce compte sont déconnectés");
+    } catch (err) {
+      // Message du serveur, tel quel (mot de passe actuel incorrect, essais trop nombreux…).
+      setError(err instanceof Error ? err.message : "Modification impossible");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card
+      title={
+        <span className="flex items-center gap-2">
+          <ShieldCheck className="text-brand size-4" aria-hidden="true" />
+          Mon compte
+        </span>
+      }
+      aside={<Chip tone="blue">compte du serveur</Chip>}
+      className="mt-4"
+      bodyClassName="grid gap-4 px-4 pb-4 lg:grid-cols-3"
+    >
+      <div className="border-line flex items-center gap-2.5 self-start rounded-[12px] border px-3 py-2">
+        <Avatar name={session.displayName} size="sm" />
+        <div className="min-w-0 flex-1">
+          <div className="truncate text-[13px] font-bold">{session.displayName}</div>
+          <div className="text-ink-muted font-mono text-[11.5px]">@{session.username}</div>
+        </div>
+        <Chip tone="blue">vous</Chip>
+      </div>
+      <form
+        className="flex flex-col gap-2 lg:col-span-2"
+        onSubmit={(e) => void change(e)}
+        noValidate
+      >
+        <div className="eyebrow">Changer mon mot de passe</div>
+        <div className="grid gap-2 md:grid-cols-3">
+          <Field label="Mot de passe actuel">
+            <Input
+              type="password"
+              autoComplete="current-password"
+              value={current}
+              onChange={(e) => setCurrent(e.target.value)}
+            />
+          </Field>
+          <Field label="Nouveau mot de passe" hint="12 caractères minimum">
+            <Input
+              type="password"
+              autoComplete="new-password"
+              value={next}
+              onChange={(e) => setNext(e.target.value)}
+            />
+          </Field>
+          <Field label="Nouveau, une seconde fois">
+            <Input
+              type="password"
+              autoComplete="new-password"
+              value={confirm}
+              onChange={(e) => setConfirm(e.target.value)}
+            />
+          </Field>
+        </div>
+        {error ? (
+          <p role="alert" className="text-alert-ink text-[12.5px] font-semibold">
+            {error}
+          </p>
+        ) : null}
+        <Button type="submit" size="sm" icon={KeyRound} className="self-start" disabled={busy}>
+          Modifier le mot de passe
+        </Button>
+        <p className="text-ink-muted text-[11.5px]">
+          Le mot de passe n'est gardé sur le serveur que haché. Le changer déconnecte les autres
+          appareils ouverts sur ce compte.
+        </p>
+      </form>
+    </Card>
+  );
+}
+
 export function AccountsCard() {
+  const server = useServerSession();
+  return server ? <ServerAccountCard /> : <LocalAccountsCard />;
+}
+
+function LocalAccountsCard() {
   const { provider, session } = useAuth();
   const toast = useToast();
   const [accounts, setAccounts] = useState<ResponsableAccount[]>([]);

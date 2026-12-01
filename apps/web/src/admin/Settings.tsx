@@ -11,7 +11,7 @@ import { RotateCcw, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { useNavigate } from "react-router";
 
-import { useAuth } from "@/auth/context";
+import { useAuth, useServerSession } from "@/auth/context";
 
 import { useToast } from "@/components/Toast";
 import { Button, Card, PageHead } from "@/components/ui";
@@ -39,6 +39,7 @@ export function Settings() {
   const toast = useToast();
   const navigate = useNavigate();
   const { provider } = useAuth();
+  const server = useServerSession();
   const cockpit = useTournament();
   const [purging, setPurging] = useState(false);
   const s = doc.settings;
@@ -332,10 +333,11 @@ export function Settings() {
         bodyClassName="flex flex-wrap items-center gap-3 px-4 pb-4"
       >
         <p className="text-ink-muted min-w-0 flex-1 text-[13px]">
-          Supprime la saison {doc.id} de ce navigateur (clubs, calendrier, joueurs, classement) et
-          tout ce qui en dépend : tournois ouverts aux directeurs de jeu (journal du cockpit, codes
-          d'accès, notifications) et pièces jointes des étapes. Un tournoi sans lien avec cette
-          saison n'est pas touché.
+          Supprime la saison {doc.id}{" "}
+          {server ? "du serveur, donc pour tous les appareils" : "de ce navigateur"} (clubs,
+          calendrier, joueurs, classement) et tout ce qui en dépend : tournois ouverts aux
+          directeurs de jeu (journal du cockpit, codes d'accès, notifications) et pièces jointes des
+          étapes. Un tournoi sans lien avec cette saison n'est pas touché.
         </p>
         <Button
           variant="danger"
@@ -344,21 +346,35 @@ export function Settings() {
           onClick={() => {
             if (
               !window.confirm(
-                `Supprimer définitivement la saison ${doc.id} de cet ordinateur, avec ses tournois ouverts aux directeurs de jeu et leurs codes d'accès ?`,
+                server
+                  ? `Supprimer définitivement la saison ${doc.id} du serveur, pour tous les appareils, avec ses tournois ouverts aux directeurs de jeu et leurs codes d'accès ?`
+                  : `Supprimer définitivement la saison ${doc.id} de cet ordinateur, avec ses tournois ouverts aux directeurs de jeu et leurs codes d'accès ?`,
               )
             )
               return;
             setPurging(true);
             void (async () => {
-              // Le cockpit lâche d'abord le tournoi de la saison : il ne le réenregistrera pas.
               const ids = await seasonTournamentIds(doc, provider);
+              if (server) {
+                // Le serveur d'abord : saison, tournois, accès et sessions des directeurs de jeu
+                // y sont supprimés ensemble. S'il refuse (hors ligne), rien n'est touché ici.
+                const refused = await destroy();
+                if (refused) {
+                  setPurging(false);
+                  toast(refused);
+                  return;
+                }
+              }
+              // Le cockpit lâche d'abord le tournoi de la saison : il ne le réenregistrera pas.
               if (cockpit.id && ids.includes(cockpit.id)) cockpit.close();
               const purge = await purgeSeasonData(doc, provider);
-              destroy();
+              if (!server) await destroy();
               toast(
-                purge.tournaments.length > 0
-                  ? `Saison supprimée, avec ${purge.tournaments.length} tournoi(s) et ${purge.accesses} accès de directeur de jeu`
-                  : "Saison supprimée",
+                server
+                  ? "Saison supprimée du serveur, avec ses tournois et les accès de leurs directeurs de jeu"
+                  : purge.tournaments.length > 0
+                    ? `Saison supprimée, avec ${purge.tournaments.length} tournoi(s) et ${purge.accesses} accès de directeur de jeu`
+                    : "Saison supprimée",
               );
               void navigate("/responsable");
             })();

@@ -1,15 +1,16 @@
 /**
- * Contrat d'authentification de Pilot5Q.
+ * Contrat d'authentification de Pilot5Q, avec deux implémentations :
  *
- * SÉCURITÉ : l'implémentation actuelle (`LocalAuthProvider`) tourne entièrement dans le
- * navigateur. Elle sert à structurer les parcours (deux rôles, code du directeur de jeu, droits
- * qui expirent à la clôture) mais NE PROTÈGE RIEN : les comptes, empreintes et codes sont dans
- * IndexedDB, lisibles et modifiables par quiconque a accès à l'ordinateur. La sécurité réelle
- * viendra avec le serveur partagé : comptes en base, mots de passe hachés côté serveur (Argon2),
- * codes à usage limité envoyés par email (lien de connexion), sessions signées, contrôle des
- * droits sur chaque requête. Le serveur implémentera la même interface `AuthProvider` : les vues
- * n'auront pas à changer.
+ * - `LocalAuthProvider` (`local.ts`) tourne entièrement dans le navigateur. Elle sert au mode
+ *   local et à la démonstration, et NE PROTÈGE RIEN : comptes, empreintes et codes sont dans
+ *   IndexedDB, lisibles et modifiables par quiconque a accès à l'ordinateur ;
+ * - `ServerAuthProvider` (`server.ts`) s'appuie sur le serveur partagé : comptes en base, mots de
+ *   passe hachés côté serveur, session par cookie `HttpOnly`, droits contrôlés à chaque requête.
+ *
+ * Le fournisseur de session (`context.tsx`) choisit l'une ou l'autre selon le mode de
+ * l'application et l'identifiant saisi : le compte de démonstration reste toujours local.
  */
+import type { TournamentEvent } from "@pilot5q/domain";
 
 /** Coordonnées du directeur de jeu (saisies par le responsable dans la page du TN). */
 export interface DjIdentity {
@@ -26,6 +27,10 @@ export interface ResponsableSession {
   username: string;
   displayName: string;
   startedAt: string;
+  /** Session ouverte sur le serveur partagé (absent : session locale à ce navigateur). */
+  server?: boolean;
+  /** Serveur injoignable : session connue de cet appareil, tenue pour valable en attendant. */
+  offline?: boolean;
 }
 
 /** Session d'un directeur de jeu : limitée à SON tournoi. */
@@ -41,6 +46,10 @@ export interface DjSession {
   /** Tournoi clôturé : consultation seule, plus aucune modification. */
   readOnly: boolean;
   closedAt: string | null;
+  /** Session ouverte sur le serveur partagé (absent : session locale à ce navigateur). */
+  server?: boolean;
+  /** Serveur injoignable : session connue de cet appareil, tenue pour valable en attendant. */
+  offline?: boolean;
 }
 
 /** Session de démonstration (tournoi d'exemple, sans compte). */
@@ -67,8 +76,9 @@ export interface DjAccess {
   tournamentId: string;
   dj: DjIdentity;
   /**
-   * Code à 6 chiffres. Gardé en clair en local pour que le responsable puisse le retransmettre ;
-   * le serveur ne gardera qu'une empreinte et enverra lui-même le code.
+   * Code à 6 chiffres. Gardé en clair en local pour que le responsable puisse le retransmettre.
+   * Le serveur n'en garde qu'une empreinte : il ne le donne qu'une fois, à l'ouverture ou à la
+   * régénération — au-delà, ce champ est vide et le code ne peut qu'être régénéré.
    */
   code: string;
   issuedAt: string;
@@ -84,6 +94,10 @@ export interface IssueDjAccess {
   seasonId: string;
   tournamentId: string;
   dj: DjIdentity;
+  /** Numéro de l'étape dans la saison (serveur). */
+  stage?: number;
+  /** Journal initial du tournoi (serveur : il y est créé avec l'accès du directeur de jeu). */
+  events?: TournamentEvent[];
 }
 
 /** Compte de responsable national (sans secret). */
@@ -104,20 +118,46 @@ export interface AuthProvider {
 
   /* Côté responsable : accès des directeurs de jeu. */
   issueDjAccess(input: IssueDjAccess): Promise<DjAccess>;
-  regenerateDjCode(stageId: string): Promise<DjAccess | null>;
-  getDjAccess(stageId: string): Promise<DjAccess | null>;
+  /*
+   * `tournamentId` : tournoi de l'étape. Le fournisseur local s'en passe (il retrouve l'accès par
+   * l'étape) ; le serveur, lui, ne connaît que les tournois.
+   */
+  regenerateDjCode(stageId: string, tournamentId?: string | null): Promise<DjAccess | null>;
+  getDjAccess(stageId: string, tournamentId?: string | null): Promise<DjAccess | null>;
   listDjAccess(): Promise<DjAccess[]>;
-  revokeDjAccess(stageId: string): Promise<void>;
+  revokeDjAccess(stageId: string, tournamentId?: string | null): Promise<void>;
   /** Clôture (date) ou réouverture (null) du tournoi : règle la lecture seule du DJ. */
-  setStageClosed(stageId: string, closedAt: string | null): Promise<void>;
+  setStageClosed(
+    stageId: string,
+    closedAt: string | null,
+    tournamentId?: string | null,
+  ): Promise<void>;
 
   /* Comptes des responsables. */
   listAccounts(): Promise<ResponsableAccount[]>;
   createAccount(username: string, displayName: string, password: string): Promise<void>;
-  changePassword(username: string, password: string): Promise<void>;
+  /** `currentPassword` : exigé par le serveur, ignoré par le fournisseur local. */
+  changePassword(username: string, password: string, currentPassword?: string): Promise<void>;
 }
 
-/** Compte de démonstration, affiché en clair sur l'écran de connexion du prototype. */
+/** Première mise en service du serveur : création du premier responsable national. */
+export interface SetupInput {
+  code: string;
+  login: string;
+  displayName: string;
+  password: string;
+}
+
+/** La mise en service reste-t-elle à faire, et le code est-il posé côté serveur ? */
+export interface SetupStatus {
+  needsSetup: boolean;
+  available: boolean;
+}
+
+/**
+ * Compte de démonstration, affiché en clair sur l'écran de connexion. Il reste local au
+ * navigateur dans les deux modes : cet identifiant n'ouvre jamais de session sur le serveur.
+ */
 export const DEMO_ACCOUNT = {
   username: "responsable",
   password: "5quilles-demo",

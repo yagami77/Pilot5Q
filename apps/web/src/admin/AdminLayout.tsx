@@ -1,14 +1,27 @@
 /** Gabarit de l'espace du responsable : barre haute, navigation des sections, contenu. */
-import { CalendarDays, LayoutDashboard, MapPin, Settings, Trophy, Users } from "lucide-react";
+import {
+  CalendarDays,
+  CloudOff,
+  Download,
+  LayoutDashboard,
+  MapPin,
+  Settings,
+  TriangleAlert,
+  Trophy,
+  Users,
+} from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect } from "react";
 import { NavLink, Outlet, useLocation } from "react-router";
 
-import { cx } from "@/components/ui";
+import { useAuth } from "@/auth/context";
+import { useToast } from "@/components/Toast";
+import { Banner, Button, cx } from "@/components/ui";
 
 import { AdminTopBar } from "./AdminTopBar";
 import { setRole } from "./role";
 import { SeasonProvider, useSeason } from "./store";
+import { downloadText, frDateTime } from "./ui";
 import { Welcome } from "./Welcome";
 
 const SECTIONS = [
@@ -48,6 +61,84 @@ function AdminNav() {
   );
 }
 
+/**
+ * Avertissements de la session serveur : conflit d'enregistrement (la saison a été modifiée
+ * depuis un autre appareil — la version du serveur a été rechargée, celle de cet appareil est
+ * gardée de côté), enregistrement refusé, travail hors ligne.
+ */
+function ServerNotices() {
+  const { remote, dismissConflict, retry } = useSeason();
+  const { session } = useAuth();
+  const toast = useToast();
+  const refreshedAt = remote?.refreshedAt ?? null;
+  useEffect(() => {
+    if (refreshedAt) toast("Saison mise à jour : elle a été modifiée depuis un autre appareil");
+  }, [refreshedAt, toast]);
+  if (!remote) return null;
+  const offline = session?.role === "responsable" && session.offline;
+  return (
+    <>
+      {remote.conflict ? (
+        <Banner
+          icon={TriangleAlert}
+          tone="red"
+          actions={
+            <>
+              <Button
+                size="sm"
+                icon={Download}
+                onClick={() =>
+                  downloadText(
+                    `saison-${remote.conflict?.mine.id}-version-de-cet-appareil.json`,
+                    JSON.stringify(remote.conflict?.mine, null, 2),
+                    "application/json",
+                  )
+                }
+              >
+                Télécharger ma version
+              </Button>
+              <Button size="sm" variant="ghost" onClick={dismissConflict}>
+                J'ai compris
+              </Button>
+            </>
+          }
+        >
+          <b>La saison a été modifiée depuis un autre appareil.</b> La version du serveur a été
+          rechargée ; vos dernières modifications sur cet appareil ({frDateTime(remote.conflict.at)}
+          ) n'ont pas été enregistrées, pour ne rien écraser. Elles sont gardées de côté :
+          refaites-les ici, ou téléchargez-les pour les comparer.
+        </Banner>
+      ) : null}
+      {remote.state === "error" && remote.message ? (
+        <Banner
+          icon={TriangleAlert}
+          tone="red"
+          actions={
+            <Button size="sm" onClick={retry}>
+              Réessayer
+            </Button>
+          }
+        >
+          Le serveur a refusé l'enregistrement de la saison : {remote.message} Vos modifications
+          restent sur cet appareil.
+        </Banner>
+      ) : null}
+      {remote.state === "blocked" && remote.message ? (
+        <Banner icon={TriangleAlert} tone="gold">
+          {remote.message} Vos modifications restent sur cet appareil : déconnectez-vous puis
+          reconnectez-vous pour les envoyer.
+        </Banner>
+      ) : null}
+      {offline || remote.state === "offline" ? (
+        <Banner icon={CloudOff} tone="gold">
+          Hors ligne : vous travaillez sur la copie de cet appareil. Les modifications partiront au
+          retour du réseau.
+        </Banner>
+      ) : null}
+    </>
+  );
+}
+
 function Shell() {
   const { ready, doc } = useSeason();
   const location = useLocation();
@@ -63,6 +154,7 @@ function Shell() {
       <AdminTopBar />
       {doc ? <AdminNav /> : null}
       <main className="mx-auto max-w-[1440px] px-4 pt-3 pb-20">
+        <ServerNotices />
         {doc ? (
           <AnimatePresence mode="wait" initial={false}>
             <motion.div

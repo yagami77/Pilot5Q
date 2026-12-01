@@ -5,7 +5,7 @@
 import type { TournamentEvent } from "@pilot5q/domain";
 import { del, get, set } from "idb-keyval";
 
-import { storageKey } from "@/lib/storageScope";
+import { storageKey, storageScope } from "@/lib/storageScope";
 
 const currentKey = () => storageKey("current");
 export const eventsKey = (tournamentId: string) => storageKey(`events:${tournamentId}`);
@@ -68,6 +68,12 @@ export async function saveRedo(id: string, redo: TournamentEvent[][]): Promise<v
   }
 }
 
+/**
+ * Enregistrement de synchronisation d'un tournoi (journal connu du serveur, file d'envoi, saisies
+ * mises de côté) : toujours sous les clés de la portée serveur.
+ */
+export const syncKey = (tournamentId: string) => storageKey(`sync:${tournamentId}`, "server");
+
 export async function loadIndex(): Promise<TournamentSummary[]> {
   try {
     return (await get<TournamentSummary[]>(indexKey())) ?? [];
@@ -89,6 +95,7 @@ export async function removeTournament(id: string): Promise<void> {
   try {
     await del(eventsKey(id));
     await del(redoKey(id));
+    if (storageScope() === "server") await del(syncKey(id));
     const list = (await loadIndex()).filter((s) => s.id !== id);
     await set(indexKey(), list);
   } catch {

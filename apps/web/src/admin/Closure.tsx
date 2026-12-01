@@ -15,11 +15,12 @@ import { Check, FileText, Lock, Play, RotateCcw, Trophy } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router";
 
-import { useAuth } from "@/auth/context";
+import { useAuth, useServerSession } from "@/auth/context";
 import { useToast } from "@/components/Toast";
 import { Avatar, Banner, Button, Card, Chip, cx } from "@/components/ui";
 import { clubShort, nice } from "@/lib/format";
 import { addNotification } from "@/lib/notifications";
+import { errorMessage } from "@/server/api";
 import { loadEvents } from "@/store/persistence";
 import { useTournament } from "@/store/tournament";
 
@@ -58,6 +59,7 @@ export function ClosureSection({ stage }: { stage: Stage }) {
   const { update } = useSeason();
   const cockpit = useTournament();
   const { provider } = useAuth();
+  const server = useServerSession();
   const toast = useToast();
   const navigate = useNavigate();
   const { events, current } = useStageEvents(stage);
@@ -80,6 +82,11 @@ export function ClosureSection({ stage }: { stage: Stage }) {
     if (!events || !state) return;
     try {
       const more = realWeekendEvents(events);
+      if (!current && server) {
+        // Session serveur : on n'écrit que dans le tournoi suivi par le cockpit.
+        toast("Tournoi en cours de chargement depuis le serveur : réessayez dans un instant");
+        return;
+      }
       if (!current && stage.tournamentId) {
         cockpit.open(
           stage.tournamentId,
@@ -93,7 +100,7 @@ export function ClosureSection({ stage }: { stage: Stage }) {
     }
   };
 
-  const validate = () => {
+  const validate = async () => {
     if (
       !window.confirm(
         `Clôturer ${stage.name} et intégrer les points de ${awards.length} joueurs au classement glissant ?`,
@@ -101,9 +108,15 @@ export function ClosureSection({ stage }: { stage: Stage }) {
     )
       return;
     const now = new Date().toISOString();
+    // Les droits du directeur de jeu passent en lecture seule ; sur le serveur, c'est fait d'abord :
+    // sans cela, la clôture serait annoncée alors que le DJ pourrait encore écrire.
+    try {
+      await provider.setStageClosed(stage.id, now, stage.tournamentId);
+    } catch (e) {
+      toast(errorMessage(e, "Clôture impossible : le serveur n'a pas répondu."));
+      return;
+    }
     update((d) => closeStage(d, stage, awards, d.juniors, now));
-    // Les droits du directeur de jeu passent en lecture seule.
-    void provider.setStageClosed(stage.id, now);
     if (stage.tournamentId) {
       void addNotification({
         tournamentId: stage.tournamentId,
@@ -116,15 +129,20 @@ export function ClosureSection({ stage }: { stage: Stage }) {
     toast("Tournoi clôturé : classement glissant et base joueurs à jour");
   };
 
-  const reopen = () => {
+  const reopen = async () => {
     if (
       !window.confirm(
         "Annuler la clôture ? Le classement glissant et la base joueurs reviennent à leur état d'avant ce TN.",
       )
     )
       return;
+    try {
+      await provider.setStageClosed(stage.id, null, stage.tournamentId);
+    } catch (e) {
+      toast(errorMessage(e, "Annulation impossible : le serveur n'a pas répondu."));
+      return;
+    }
     update((d) => reopenStage(d, stage));
-    void provider.setStageClosed(stage.id, null);
     toast("Clôture annulée : corrigez puis clôturez de nouveau");
   };
 
@@ -205,7 +223,7 @@ export function ClosureSection({ stage }: { stage: Stage }) {
                       Classement glissant
                     </Button>
                   </Link>
-                  <Button variant="ghost" icon={RotateCcw} onClick={reopen}>
+                  <Button variant="ghost" icon={RotateCcw} onClick={() => void reopen()}>
                     Annuler la clôture
                   </Button>
                 </>
@@ -230,7 +248,7 @@ export function ClosureSection({ stage }: { stage: Stage }) {
                   Annuler les corrections
                 </Button>
               ) : null}
-              <Button variant="primary" size="lg" icon={Lock} onClick={validate}>
+              <Button variant="primary" size="lg" icon={Lock} onClick={() => void validate()}>
                 Clôturer et attribuer les points
               </Button>
             </div>

@@ -30,7 +30,7 @@ import { demoEvents } from "@/lib/demo";
 import { useTournament } from "@/store/tournament";
 
 export function Home() {
-  const { ready, session, logout, startDemo } = useAuth();
+  const { ready, mode, session, logout, startDemo } = useAuth();
   const { open } = useTournament();
   const navigate = useNavigate();
   const toast = useToast();
@@ -152,7 +152,9 @@ export function Home() {
           Démonstration
         </button>
         <span>
-          Prototype : tout reste dans ce navigateur, aucune donnée n'est envoyée à un serveur.
+          {mode === "server"
+            ? "La démonstration reste dans ce navigateur : rien n'en est envoyé au serveur."
+            : "Sans serveur à cette adresse : tout reste dans ce navigateur, aucune donnée n'est envoyée."}
         </span>
       </footer>
 
