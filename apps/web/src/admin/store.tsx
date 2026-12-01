@@ -19,7 +19,7 @@ import {
 
 import { useServerSession } from "@/auth/context";
 import { idbStore } from "@/auth/local";
-import { api } from "@/server/api";
+import { api, ApiError } from "@/server/api";
 
 import {
   loadCurrentSeasonId,
@@ -42,6 +42,12 @@ export interface SeasonStore {
   update: (fn: (doc: SeasonDocument) => SeasonDocument) => void;
   /** Remplace la saison ouverte. */
   open: (doc: SeasonDocument) => void;
+  /**
+   * Ouvre une nouvelle saison. Connecté au serveur, une seule saison par identifiant : si le
+   * serveur en a déjà une de cet identifiant, rien n'est créé et le message dit quoi faire.
+   * Rend ce message (ou celui du serveur), null si la saison est ouverte.
+   */
+  start: (doc: SeasonDocument) => Promise<string | null>;
   /**
    * Supprime la saison ouverte (de ce navigateur, ou du serveur avec ses tournois). Rend le
    * message d'erreur si la suppression est refusée (serveur injoignable), null sinon.
@@ -175,6 +181,25 @@ export function SeasonProvider({
     [persist, server],
   );
 
+  const start = useCallback(
+    async (next: SeasonDocument): Promise<string | null> => {
+      if (persist && server) {
+        try {
+          const { seasons } = await api.get<{ seasons: { id: string }[] }>("/seasons");
+          if (seasons.some((s) => s.id === next.id))
+            return `Une saison ${next.id} existe déjà sur le serveur : il ne peut y en avoir qu'une par identifiant. Supprimez-la d'abord (Paramètres, « Zone sensible »), puis recommencez.`;
+        } catch (error) {
+          return error instanceof ApiError
+            ? error.message
+            : "Serveur injoignable : une nouvelle saison ne se crée qu'en ligne.";
+        }
+      }
+      open(next);
+      return null;
+    },
+    [open, persist, server],
+  );
+
   const destroy = useCallback(async () => {
     const current = doc?.id ?? null;
     if (persist && server) {
@@ -202,12 +227,26 @@ export function SeasonProvider({
       savedAt: server ? (remote?.savedAt ? new Date(remote.savedAt) : null) : savedAt,
       update,
       open,
+      start,
       destroy,
       remote: server ? remote : null,
       retry,
       dismissConflict,
     }),
-    [ready, doc, saving, savedAt, update, open, destroy, server, remote, retry, dismissConflict],
+    [
+      ready,
+      doc,
+      saving,
+      savedAt,
+      update,
+      open,
+      start,
+      destroy,
+      server,
+      remote,
+      retry,
+      dismissConflict,
+    ],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

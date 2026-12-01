@@ -98,7 +98,10 @@ C'est ainsi que « Annuler » et « Rétablir » du cockpit se synchronisent : u
 - `djLockedAt` : clôture de l'étape par le responsable, que le poste du DJ apprend ainsi.
 
 « Saison courante » pour le classement public : la saison d'identifiant le plus grand
-(« 2026-2027 ») qui a un classement non vide. **À confirmer** quand l'interface sera branchée.
+(« 2026-2027 ») qui a un classement non vide et qui n'est pas une saison d'essai. **À confirmer**
+avec l'application 5 Quilles. Une saison d'essai n'est jamais publiée : ni son classement
+(`ranking.json`, même avec `?season=`), ni ses tournois (`tn.json` répond 404). Voir « Saison
+réelle et saisons d'essai ».
 
 ## Droits
 
@@ -292,11 +295,45 @@ En mode serveur, le document de saison est chargé par `GET /api/seasons` (liste
   appareil est gardée de côté et téléchargeable (« Télécharger ma version »). Le verrou porte sur
   le document entier : deux appareils qui modifient en même temps des parties différentes de la
   saison sont en conflit eux aussi ;
-- « Charger la démonstration » (ou « Créer une saison vide »), connecté au serveur, crée la saison
-  sur le serveur (version 0) : c'est le moyen actuel d'y importer les données réelles 2026-2027.
-  Le document de démonstration pèse environ 140 Ko, pour 1,9 Mo permis ;
+- une nouvelle saison (voir « Saison réelle et saisons d'essai ») est créée sur le serveur en
+  version 0. Une seule saison par identifiant : si le serveur en a déjà une, rien n'est créé et
+  l'accueil dit de la supprimer d'abord. Le document de la saison réelle pèse environ 130 Ko, pour
+  1,9 Mo permis ;
 - « Supprimer la saison » supprime sur le serveur la saison, ses tournois et les accès de leurs
   DJ (`DELETE /api/seasons/:id`), puis leurs copies locales. Refusé hors ligne.
+
+## Saison réelle et saisons d'essai
+
+Accueil du responsable connecté au serveur, quand aucune saison n'existe :
+
+1. **« Démarrer la saison 2026-2027 (état réel après le TN 2) »**, choix principal
+   (`realSeason()`, `apps/web/src/admin/realSeason.ts`), à partir des données réelles du dépôt
+   (`apps/web/src/data/season-exemple.json`) : calendrier réel des 5 TN, 142 clubs, base des
+   329 joueurs transmise par le responsable national le 11 novembre (`currentPlace` = POS_ACTUELLE,
+   `lastPlace` = POS_PASSEE), classement glissant après le TN 2 (fenêtre du classeur de référence
+   plus le résultat du TN 2 de chaque joueur : 129 classés, exactement le classement officiel
+   publié et le `RANKING.json` réel, vérifié par les tests). TN 1 (Saint-Raphaël) et TN 2 (Ronchin)
+   sont terminés et marqués « joué hors Pilot5Q » (`playedOutside`) : ni journal, ni inscriptions,
+   et leur page ne propose ni ouverture au DJ ni clôture. TN 3 (Laxou), 4 et 5 sont à venir ; leurs
+   dates et adresse d'inscription sont à saisir dans le calendrier. Rien n'est simulé.
+2. **« Saison d'essai : rejouer le TN 2 de Ronchin »** : l'ancienne démonstration (saison « avant
+   le TN 2 », avec les inscrits de Ronchin), marquée `kind: "test"`. Un bandeau discret mais
+   permanent l'indique dans l'espace du responsable : « Saison d'essai : rien n'est publié ».
+3. **« Créer une saison vide »**.
+
+En mode local (GitHub Pages, démonstration), l'accueil ne change pas.
+
+**Règle pour une saison sans marqueur** (`seasonKind.ts`, côté interface et côté serveur, où elle
+est écrite en SQL). Avant le marqueur, « Charger la démonstration » créait sur le serveur une
+saison « avant le TN 2 » sans `kind`. Une saison sans `kind` est tenue pour une saison d'essai si
+elle porte la signature de cette démonstration, que les données réelles n'ont jamais : une adresse
+d'inscription sur le domaine fictif `https://inscriptions.exemple.fr/` (la démonstration en donnait
+une à chaque étape), ou des inscrits importés du fichier `inscriptions-tn2-exemple.csv`. Toute
+autre saison sans marqueur est une saison réelle.
+
+**Une seule saison par identifiant.** La saison d'essai et la saison réelle ont le même
+identifiant (« 2026-2027 ») : pour démarrer la saison réelle alors qu'une saison d'essai existe,
+il faut d'abord supprimer celle-ci (Paramètres, « Zone sensible » ; le bandeau le rappelle).
 
 ## Ouverture d'un tournoi au DJ
 

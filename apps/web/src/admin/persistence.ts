@@ -49,6 +49,11 @@ export interface StageClosure {
 /** Document d'une saison : toutes les données du responsable national. */
 export interface SeasonDocument {
   id: SeasonId;
+  /**
+   * Saison d'essai (`"test"`) : jamais publiée par le serveur (`ranking.json`, `tn.json`).
+   * Absent : saison réelle, sauf document de l'ancienne démonstration (voir `seasonKind.ts`).
+   */
+  kind?: "test";
   settings: SeasonSettings;
   clubs: HostClub[];
   stages: Stage[];

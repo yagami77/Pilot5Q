@@ -81,6 +81,11 @@ export interface Stage {
   convocation?: StageConvocation | null;
   /** Nombre de juniors (U21) parmi les acceptés, enregistré avec l'étape. */
   juniorCount?: number | null;
+  /**
+   * Étape jouée hors Pilot5Q : ses résultats sont déjà dans le classement glissant (importé), sans
+   * journal ni inscriptions dans l'application ; elle ne se rejoue pas.
+   */
+  playedOutside?: boolean;
 }
 
 /** Joueur de la base historique (clé : licence). */

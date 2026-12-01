@@ -3,6 +3,7 @@ import {
   CalendarDays,
   CloudOff,
   Download,
+  FlaskConical,
   LayoutDashboard,
   MapPin,
   Settings,
@@ -14,11 +15,12 @@ import { AnimatePresence, motion } from "motion/react";
 import { useEffect } from "react";
 import { NavLink, Outlet, useLocation } from "react-router";
 
-import { useAuth } from "@/auth/context";
+import { useAuth, useServerSession } from "@/auth/context";
 import { useToast } from "@/components/Toast";
 import { Banner, Button, cx } from "@/components/ui";
 
 import { AdminTopBar } from "./AdminTopBar";
+import { isTestSeason } from "./seasonKind";
 import { setRole } from "./role";
 import { SeasonProvider, useSeason } from "./store";
 import { downloadText, frDateTime } from "./ui";
@@ -153,6 +155,33 @@ function ServerNotices() {
   );
 }
 
+/**
+ * Saison d'essai sur le serveur : bandeau discret mais permanent. Le serveur ne publie rien d'une
+ * saison d'essai (ni `ranking.json`, ni `tn.json`).
+ */
+function TestSeasonNotice() {
+  const { doc } = useSeason();
+  const server = useServerSession();
+  if (!server || !doc || !isTestSeason(doc)) return null;
+  return (
+    <div
+      role="note"
+      data-test-season
+      className="bg-gold-soft text-gold-ink mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-[10px] px-3 py-1.5 text-[12px] font-semibold"
+    >
+      <FlaskConical className="size-3.5" aria-hidden="true" />
+      Saison d'essai : rien n'est publié.
+      <span className="font-normal">
+        Pour démarrer la saison réelle {doc.id}, supprimez d'abord celle-ci (
+        <NavLink to="/responsable/parametres" className="underline">
+          Paramètres, « Zone sensible »
+        </NavLink>
+        ).
+      </span>
+    </div>
+  );
+}
+
 function Shell() {
   const { ready, doc } = useSeason();
   const location = useLocation();
@@ -169,6 +198,7 @@ function Shell() {
       {doc ? <AdminNav /> : null}
       <main className="mx-auto max-w-[1440px] px-4 pt-3 pb-20">
         <ServerNotices />
+        <TestSeasonNotice />
         {doc ? (
           <AnimatePresence mode="wait" initial={false}>
             <motion.div

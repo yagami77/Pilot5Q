@@ -447,6 +447,17 @@ export function demoSeason(
   };
 }
 
+/**
+ * Saison d'essai du serveur : la démonstration (rejouer le TN 2 de Ronchin), marquée
+ * `kind: "test"` pour que le serveur ne la publie jamais.
+ */
+export function testSeason(
+  registrationOrder: DemoInscription[],
+  forfaits: DemoForfait[] = [],
+): SeasonDocument {
+  return { ...demoSeason(registrationOrder, forfaits), kind: "test" };
+}
+
 /** Saison vide. */
 export function emptySeason(season: string): SeasonDocument {
   return {

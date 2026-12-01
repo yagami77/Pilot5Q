@@ -26,7 +26,12 @@ const STATUS_TONE: Record<StageStatus, "grey" | "blue" | "gold" | "red" | "green
 
 export function StageStatusChip({ stage, now }: { stage: Stage; now: string }) {
   const s = stageStatus(stage, now);
-  return <Chip tone={STATUS_TONE[s]}>{stageStatusLabel(s)}</Chip>;
+  return (
+    <>
+      <Chip tone={STATUS_TONE[s]}>{stageStatusLabel(s)}</Chip>
+      {stage.playedOutside ? <Chip tone="grey">joué hors Pilot5Q</Chip> : null}
+    </>
+  );
 }
 
 export function Dashboard() {

@@ -4,6 +4,7 @@ import { appRanking, latestStage, rankingRows, replay, toLiveJson } from "@pilot
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
 
+import realRanking from "../../../packages/domain/test/fixtures/RANKING-apres-tn2-2026-2027.json";
 import season from "../../../packages/domain/test/fixtures/season-exemple.json";
 
 import {
@@ -134,5 +135,91 @@ describe("GET /api/public/ranking.json", () => {
       "/api/public/ranking.json?season=2025-2026",
     );
     expect(previous.body.joueurs).toHaveLength(10);
+  });
+});
+
+describe("saison d'essai : jamais publiée", () => {
+  const put = (doc: Record<string, unknown>) =>
+    call("PUT", `/api/seasons/${String(doc.id)}`, { session: admin, body: { version: 0, doc } });
+  const base = (id: string, extra: Record<string, unknown> = {}) => ({
+    id,
+    ranking,
+    players: [],
+    stages: [],
+    registrations: {},
+    ...extra,
+  });
+  /** Signatures de l'ancienne « Charger la démonstration », sans marqueur. */
+  const legacyUrl = {
+    stages: [{ id: "tn1", registrationUrl: "https://inscriptions.exemple.fr/5-quilles/x/tn1" }],
+  };
+  const legacyFile = {
+    registrations: { "tn2-2026-2027": { fileName: "inscriptions-tn2-exemple.csv" } },
+  };
+
+  it("ranking.json ne sert jamais une saison d'essai, avec ou sans marqueur", async () => {
+    for (const extra of [{ kind: "test" }, legacyUrl, legacyFile]) {
+      await resetDatabase();
+      await seedResponsable();
+      admin = await loginResponsable();
+      expect((await put(base("2026-2027", extra))).status).toBe(200);
+      const current = await call("GET", "/api/public/ranking.json");
+      expect(current.status, JSON.stringify(extra)).toBe(404);
+      expect(errorCode(current)).toBe("ranking_unavailable");
+      const named = await call("GET", "/api/public/ranking.json?season=2026-2027");
+      expect(named.status).toBe(404);
+      // Une saison réelle plus ancienne reste publiée ; la saison d'essai ne la masque pas.
+      expect((await put(base("2025-2026", { ranking: ranking.slice(0, 5) }))).status).toBe(200);
+      const older = await call<{ saison: string; joueurs: unknown[] }>(
+        "GET",
+        "/api/public/ranking.json",
+      );
+      expect(older.status).toBe(200);
+      expect(older.body.joueurs).toHaveLength(5);
+    }
+  });
+
+  it("tn.json ne sert pas un tournoi d'une saison d'essai ; servi une fois la saison réelle en place", async () => {
+    const tournament = await createTournament(admin, { events: weekendJournal().slice(0, 40) });
+    const path = `/api/public/tournaments/${tournament.id}/tn.json`;
+    expect((await call("GET", path)).status).toBe(200);
+    await put(base("2026-2027", { kind: "test" }));
+    const hidden = await call("GET", path);
+    expect(hidden.status).toBe(404);
+    expect(JSON.stringify(hidden.body)).not.toContain("Ronchin");
+    await call("DELETE", "/api/seasons/2026-2027", { session: admin });
+    const again = await createTournament(admin, { events: weekendJournal().slice(0, 40) });
+    await put(base("2026-2027", legacyFile));
+    expect((await call("GET", `/api/public/tournaments/${again.id}/tn.json`)).status).toBe(404);
+    await env.DB.prepare(
+      "UPDATE seasons SET doc = json_set(doc, '$.registrations', json('{}'))",
+    ).run();
+    expect((await call("GET", `/api/public/tournaments/${again.id}/tn.json`)).status).toBe(200);
+  });
+
+  it("la saison réelle après le TN 2 est publiée : RANKING.json identique au fichier réel", async () => {
+    const fx = season as unknown as {
+      windowBefore: RankingEntry[];
+      expectedAfter: {
+        licence: string;
+        name: string;
+        club: string;
+        tn2: RankingEntry["results"][number] | null;
+      }[];
+    };
+    const entries = fx.windowBefore.map((e) => ({ ...e, results: [...e.results] }));
+    for (const row of fx.expectedAfter) {
+      if (!row.tn2) continue;
+      let entry = entries.find((e) => e.licence === row.licence);
+      if (!entry) {
+        entry = { licence: row.licence, name: row.name, club: row.club, results: [] };
+        entries.push(entry);
+      }
+      entry.results.push(row.tn2);
+    }
+    await put(base("2026-2027", { ranking: entries }));
+    const published = await call("GET", "/api/public/ranking.json");
+    expect(published.status).toBe(200);
+    expect(published.body).toEqual(realRanking);
   });
 });

@@ -162,7 +162,48 @@ export function StagePage() {
   const { stageId } = useParams();
   const stage = doc.stages.find((s) => s.id === stageId);
   if (!stage) return <Navigate to="/responsable" replace />;
+  if (stage.playedOutside) return <PlayedOutsideView stage={stage} />;
   return <StageView key={stage.id} stage={stage} update={update} />;
+}
+
+/**
+ * Étape jouée hors Pilot5Q (TN 1 et TN 2 2026-2027) : ses résultats sont dans le classement
+ * glissant ; elle n'a ni inscriptions ni journal ici, et ne se rejoue pas.
+ */
+function PlayedOutsideView({ stage }: { stage: Stage }) {
+  const doc = useSeasonDoc();
+  const club = doc.clubs.find((c) => c.id === stage.clubId);
+  const counted = doc.ranking.filter((e) =>
+    e.results.some((r) => r.season === stage.season && r.tn === stage.number),
+  ).length;
+  return (
+    <>
+      <PageHead
+        eyebrow={`Saison ${doc.id} · ${stage.name}`}
+        title={`${stage.name} · ${stage.city || "ville à définir"}`}
+        help={
+          <>
+            {club ? club.name : "Club hôte"}
+            {stage.start ? ` · ${dateRange(stage.start, stage.end)}` : ""}
+          </>
+        }
+      >
+        <StageStatusChip stage={stage} now={new Date().toISOString()} />
+      </PageHead>
+      <Card bodyClassName="flex flex-col gap-3 p-5">
+        <p className="text-[14px]">
+          <b>Tournoi joué hors Pilot5Q.</b> Ses résultats sont déjà intégrés au classement glissant
+          ({plural(counted, "joueur")} y ont des points de ce TN). Il n'a ni inscriptions ni journal
+          dans Pilot5Q et ne se rejoue pas.
+        </p>
+        <div>
+          <Link to="/responsable/classement">
+            <Button size="sm">Voir le classement glissant</Button>
+          </Link>
+        </div>
+      </Card>
+    </>
+  );
 }
 
 function StageView({
