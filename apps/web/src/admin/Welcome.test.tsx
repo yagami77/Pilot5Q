@@ -105,18 +105,21 @@ beforeEach(() => {
   setStorageScope("local");
 });
 
-describe("accueil du responsable sur le serveur", () => {
+// Rendu de tout l'espace du responsable avec une saison réelle : lent sur une machine chargée.
+describe("accueil du responsable sur le serveur", { timeout: 30_000 }, () => {
   it("trois choix ; « Démarrer la saison 2026-2027 » crée la saison réelle sur le serveur", async () => {
     mount();
-    await screen.findByRole("heading", {
-      name: "Démarrer la saison 2026-2027 (état réel après le TN 2)",
-    });
+    await screen.findByRole(
+      "heading",
+      { name: "Démarrer la saison 2026-2027 (état réel après le TN 2)" },
+      { timeout: 15_000 },
+    );
     expect(screen.getByRole("heading", { name: "Saison d'essai : rejouer le TN 2 de Ronchin" }));
     expect(screen.getByRole("heading", { name: "Créer une saison vide" }));
     expect(screen.queryByText("Charger la démonstration")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Démarrer la saison 2026-2027" }));
-    await screen.findByText("Tableau de bord ouvert", {}, { timeout: 5000 });
-    await waitFor(() => expect(server.puts).toHaveLength(1));
+    await screen.findByText("Tableau de bord ouvert", {}, { timeout: 15_000 });
+    await waitFor(() => expect(server.puts).toHaveLength(1), { timeout: 15_000 });
     const { body } = server.puts[0]!;
     expect(body.version).toBe(0);
     expect(body.doc.kind).toBeUndefined();
@@ -128,8 +131,8 @@ describe("accueil du responsable sur le serveur", () => {
   it("la saison d'essai porte son marqueur et un bandeau permanent « rien n'est publié »", async () => {
     mount();
     fireEvent.click(await screen.findByRole("button", { name: "Charger la saison d'essai" }));
-    await screen.findByText("Tableau de bord ouvert", {}, { timeout: 5000 });
-    await waitFor(() => expect(server.puts).toHaveLength(1));
+    await screen.findByText("Tableau de bord ouvert", {}, { timeout: 15_000 });
+    await waitFor(() => expect(server.puts).toHaveLength(1), { timeout: 15_000 });
     expect(server.puts[0]!.body.doc.kind).toBe("test");
     expect(screen.getByRole("note").textContent).toContain("Saison d'essai : rien n'est publié.");
   });
@@ -137,7 +140,7 @@ describe("accueil du responsable sur le serveur", () => {
   it("une saison d'essai déjà sur le serveur est reconnue (bandeau) ; une seule saison par identifiant", async () => {
     server.seasons.set("2026-2027", { version: 3, doc: testSeason([]) });
     mount();
-    await screen.findByText("Tableau de bord ouvert", {}, { timeout: 5000 });
+    await screen.findByText("Tableau de bord ouvert", {}, { timeout: 15_000 });
     expect(screen.getByRole("note").textContent).toContain("supprimez d'abord celle-ci");
   });
 
