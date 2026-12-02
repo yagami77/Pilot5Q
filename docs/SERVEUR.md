@@ -332,12 +332,34 @@ Accueil du responsable connecté au serveur, quand aucune saison n'existe :
    sont terminés et marqués « joué hors Pilot5Q » (`playedOutside`) : ni journal, ni inscriptions,
    et leur page ne propose ni ouverture au DJ ni clôture. TN 3 (Laxou), 4 et 5 sont à venir ; leurs
    dates et adresse d'inscription sont à saisir dans le calendrier. Rien n'est simulé.
-2. **« Saison d'essai : rejouer le TN 2 de Ronchin »** : l'ancienne démonstration (saison « avant
-   le TN 2 », avec les inscrits de Ronchin), marquée `kind: "test"`. Un bandeau discret mais
-   permanent l'indique dans l'espace du responsable : « Saison d'essai : rien n'est publié ».
+2. **« Saison d'essai : rejouer le TN 2 de Ronchin »**, sur le serveur de test seulement :
+   l'ancienne démonstration (saison « avant le TN 2 », avec les inscrits de Ronchin), marquée
+   `kind: "test"`. Un bandeau discret mais permanent l'indique dans l'espace du responsable :
+   « Saison d'essai : rien n'est publié ».
 3. **« Créer une saison vide »**.
 
 En mode local (GitHub Pages, démonstration), l'accueil ne change pas.
+
+### Site officiel et serveur de test
+
+Décision du propriétaire : « le site officiel doit être correct : Ronchin a déjà été joué, le
+prochain tournoi est le TN 3 ; le site de test laisse la liberté de tester ce qu'on veut ». Les
+**essais** — saison d'essai qui rejoue Ronchin, bouton « Jouer le week-end avec les scores réels »
+d'une étape, lien « Démonstration » de l'accueil public, compte de démonstration affiché dans la
+fenêtre de connexion — ne sont proposés que :
+
+- en mode local (GitHub Pages, `pnpm dev`) ;
+- sur un serveur dont `GET /api/health` donne un environnement autre que `production`
+  (`test.pilot5q.com`, `ENVIRONMENT=staging`), avec le ruban « Environnement de test ».
+
+Sur un serveur, un environnement **absent ou inconnu vaut production** : les essais n'y sont
+jamais exposés par erreur (règle `trialsAllowed`, `apps/web/src/server/environment.ts`, testée
+dans les deux cas). Sur le site officiel, l'accueil ne propose que la saison réelle et la saison
+vide. Si une saison d'essai, ou l'ancienne saison de démonstration, y est déjà enregistrée,
+l'espace du responsable n'affiche qu'un écran qui le dit et propose « Supprimer la saison
+d'essai » (avec confirmation) ; une fois supprimée, l'accueil propose la saison réelle. Aucune
+autre voie. Le compte de démonstration n'est plus affiché sur le site officiel, mais reste
+utilisable dans le navigateur pour qui le saisit (il ne touche jamais le serveur).
 
 **Règle pour une saison sans marqueur** (`seasonKind.ts`, côté interface et côté serveur, où elle
 est écrite en SQL). Avant le marqueur, « Charger la démonstration » créait sur le serveur une
@@ -489,7 +511,11 @@ publié, sauvegarde avec le journal complet ; (j) saison d'essai supprimée, sai
 et publiée ; (k) invitation d'un second responsable acceptée dans un autre contexte, même saison ;
 (l) l'un modifie, l'autre reçoit le bandeau de conflit avec le nom de l'auteur ; (m) désactivation
 du second compte, sa session tombe ; (n) réinitialisation par lien ; (o) sauvegarde téléchargée.
-Résultat du 2 décembre 2026 : 17 étapes réussies sur 17.
+Le parcours principal tourne sur l'environnement de test (`ENVIRONMENT=staging`), qui propose les
+essais ; il est précédé de (p), sur un second serveur en production : ni lien ni compte de
+démonstration, pas de saison d'essai proposée, saison d'essai existante signalée puis supprimée,
+saison réelle démarrée (TN 2 joué hors Pilot5Q, TN 3 Laxou à venir). Résultat du 2 décembre
+2026 : 18 étapes réussies sur 18.
 
 ```sh
 pnpm --filter @pilot5q/web build

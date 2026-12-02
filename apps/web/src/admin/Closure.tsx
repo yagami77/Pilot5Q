@@ -21,6 +21,7 @@ import { Avatar, Banner, Button, Card, Chip, cx } from "@/components/ui";
 import { clubShort, nice } from "@/lib/format";
 import { addNotification } from "@/lib/notifications";
 import { errorMessage } from "@/server/api";
+import { useTrialsAllowed } from "@/server/environment";
 import { loadEvents } from "@/store/persistence";
 import { useTournament } from "@/store/tournament";
 
@@ -56,6 +57,8 @@ export function useStageEvents(stage: Stage): {
 
 export function ClosureSection({ stage }: { stage: Stage }) {
   const doc = useSeasonDoc();
+  // Rejeu du week-end avec les scores réels : un essai, jamais sur le site officiel.
+  const trials = useTrialsAllowed();
   const { update } = useSeason();
   const cockpit = useTournament();
   const { provider } = useAuth();
@@ -192,7 +195,7 @@ export function ClosureSection({ stage }: { stage: Stage }) {
           tone="blue"
           className="mt-0"
           actions={
-            state && isExampleTournament(state) ? (
+            trials && state && isExampleTournament(state) ? (
               <Button variant="primary" icon={Play} onClick={playReal}>
                 Jouer le week-end avec les scores réels
               </Button>

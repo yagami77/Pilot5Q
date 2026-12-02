@@ -32,6 +32,7 @@ import { nice } from "@/lib/format";
 import { replay } from "@/lib/engine";
 import { dayStatuses } from "@/lib/tournament";
 import { errorMessage } from "@/server/api";
+import { useTrialsAllowed } from "@/server/environment";
 import { saveCurrentId, loadEvents } from "@/store/persistence";
 import { prepareRemoteTournament } from "@/store/remote";
 import { useTournament } from "@/store/tournament";
@@ -460,6 +461,8 @@ function ResponsableForm({ onDone, redirectTo }: { onDone: () => void; redirectT
   const [nonce, setNonce] = useState(0);
   const [pending, setPending] = useState(false);
   const [demo, setDemo] = useState(false);
+  // Site officiel : le compte de démonstration n'est pas affiché (décision du propriétaire).
+  const trials = useTrialsAllowed();
   const first = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -484,7 +487,7 @@ function ResponsableForm({ onDone, redirectTo }: { onDone: () => void; redirectT
 
   return (
     <form className="mt-4 flex flex-col gap-3" onSubmit={(e) => void submit(e)} noValidate>
-      {demo ? (
+      {demo && trials ? (
         <div className="bg-gold-soft text-gold-ink flex flex-wrap items-center gap-x-3 gap-y-1 rounded-[12px] px-3 py-2.5 text-[12.5px]">
           <Sparkles className="size-4 shrink-0" aria-hidden="true" />
           <span className="min-w-0 flex-1">

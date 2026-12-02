@@ -8,21 +8,18 @@ import {
   type SeasonSettings,
 } from "@pilot5q/domain";
 import { RotateCcw, Trash2 } from "lucide-react";
-import { useState } from "react";
-import { useNavigate } from "react-router";
 
 import { useAuth, useServerSession } from "@/auth/context";
 
 import { useToast } from "@/components/Toast";
 import { Button, Card, PageHead } from "@/components/ui";
-import { useTournament } from "@/store/tournament";
 
 import { AccountsCard } from "./Accounts";
 import { BackupCard } from "./BackupCard";
 import { hourText } from "./convocations";
-import { purgeSeasonData, seasonTournamentIds } from "./reset";
 import { useSeason, useSeasonDoc } from "./store";
 import { Field, Input, MailBody, Num, Row, Table, TextArea } from "./ui";
+import { useDeleteSeason } from "./useDeleteSeason";
 
 const DIST_LABELS: Record<keyof SeasonSettings["distances"], string> = {
   preq: "Poules du vendredi",
@@ -36,13 +33,11 @@ const DIST_LABELS: Record<keyof SeasonSettings["distances"], string> = {
 
 export function Settings() {
   const doc = useSeasonDoc();
-  const { update, destroy } = useSeason();
+  const { update } = useSeason();
   const toast = useToast();
-  const navigate = useNavigate();
-  const { provider, session } = useAuth();
+  const { session } = useAuth();
   const server = useServerSession();
-  const cockpit = useTournament();
-  const [purging, setPurging] = useState(false);
+  const { remove, purging } = useDeleteSeason();
   const s = doc.settings;
   const set = (patch: Partial<SeasonSettings>) =>
     update((d) => ({ ...d, settings: { ...d.settings, ...patch } }));
@@ -345,42 +340,14 @@ export function Settings() {
           variant="danger"
           icon={Trash2}
           disabled={purging}
-          onClick={() => {
-            if (
-              !window.confirm(
-                server
-                  ? `Supprimer définitivement la saison ${doc.id} du serveur, pour tous les appareils, avec ses tournois ouverts aux directeurs de jeu et leurs codes d'accès ?`
-                  : `Supprimer définitivement la saison ${doc.id} de cet ordinateur, avec ses tournois ouverts aux directeurs de jeu et leurs codes d'accès ?`,
-              )
+          onClick={() =>
+            remove(
+              doc,
+              server
+                ? `Supprimer définitivement la saison ${doc.id} du serveur, pour tous les appareils, avec ses tournois ouverts aux directeurs de jeu et leurs codes d'accès ?`
+                : `Supprimer définitivement la saison ${doc.id} de cet ordinateur, avec ses tournois ouverts aux directeurs de jeu et leurs codes d'accès ?`,
             )
-              return;
-            setPurging(true);
-            void (async () => {
-              const ids = await seasonTournamentIds(doc, provider);
-              if (server) {
-                // Le serveur d'abord : saison, tournois, accès et sessions des directeurs de jeu
-                // y sont supprimés ensemble. S'il refuse (hors ligne), rien n'est touché ici.
-                const refused = await destroy();
-                if (refused) {
-                  setPurging(false);
-                  toast(refused);
-                  return;
-                }
-              }
-              // Le cockpit lâche d'abord le tournoi de la saison : il ne le réenregistrera pas.
-              if (cockpit.id && ids.includes(cockpit.id)) cockpit.close();
-              const purge = await purgeSeasonData(doc, provider);
-              if (!server) await destroy();
-              toast(
-                server
-                  ? "Saison supprimée du serveur, avec ses tournois et les accès de leurs directeurs de jeu"
-                  : purge.tournaments.length > 0
-                    ? `Saison supprimée, avec ${purge.tournaments.length} tournoi(s) et ${purge.accesses} accès de directeur de jeu`
-                    : "Saison supprimée",
-              );
-              void navigate("/responsable");
-            })();
-          }}
+          }
         >
           Supprimer la saison
         </Button>

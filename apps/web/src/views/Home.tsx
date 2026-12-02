@@ -27,10 +27,13 @@ import { useToast } from "@/components/Toast";
 import { BrandLogo } from "@/components/Brand";
 import { Avatar, Button, cx } from "@/components/ui";
 import { demoEvents } from "@/lib/demo";
+import { useTrialsAllowed } from "@/server/environment";
 import { useTournament } from "@/store/tournament";
 
 export function Home() {
   const { ready, mode, session, logout, startDemo } = useAuth();
+  // Site officiel : pas de lien « Démonstration » (décision du propriétaire).
+  const trials = useTrialsAllowed();
   const { open } = useTournament();
   const navigate = useNavigate();
   const toast = useToast();
@@ -143,19 +146,23 @@ export function Home() {
       </div>
 
       <footer className="text-ink-muted mt-auto flex flex-col items-center gap-2 pt-12 text-center text-[12.5px]">
-        <button
-          type="button"
-          onClick={() => void openDemo()}
-          className="hover:text-brand inline-flex items-center gap-1.5 font-semibold underline-offset-4 transition-colors hover:underline"
-        >
-          <Sparkles className="size-3.5" aria-hidden="true" />
-          Démonstration
-        </button>
-        <span>
-          {mode === "server"
-            ? "La démonstration reste dans ce navigateur : rien n'en est envoyé au serveur."
-            : "Sans serveur à cette adresse : tout reste dans ce navigateur, aucune donnée n'est envoyée."}
-        </span>
+        {trials ? (
+          <>
+            <button
+              type="button"
+              onClick={() => void openDemo()}
+              className="hover:text-brand inline-flex items-center gap-1.5 font-semibold underline-offset-4 transition-colors hover:underline"
+            >
+              <Sparkles className="size-3.5" aria-hidden="true" />
+              Démonstration
+            </button>
+            <span>
+              {mode === "server"
+                ? "La démonstration reste dans ce navigateur : rien n'en est envoyé au serveur."
+                : "Sans serveur à cette adresse : tout reste dans ce navigateur, aucune donnée n'est envoyée."}
+            </span>
+          </>
+        ) : null}
       </footer>
 
       <LoginDialog

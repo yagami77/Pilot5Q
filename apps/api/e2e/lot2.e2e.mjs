@@ -24,6 +24,10 @@
  *   (n) réinitialisation de son mot de passe par lien ;
  *   (o) sauvegarde téléchargée depuis Paramètres (saison réelle, aucun secret).
  *
+ * Le parcours principal tourne sur l'environnement de test (ENVIRONMENT=staging), qui propose
+ * les essais ; il est précédé de (p), sur un second serveur en production : ni essai ni lien
+ * « Démonstration », saison d'essai signalée puis remplacée par la saison réelle.
+ *
  * Lancement (depuis la racine du dépôt, après `pnpm install`) :
  *
  *   pnpm --filter @pilot5q/web build
@@ -74,15 +78,73 @@ const STAGE = "tn2-2026-2027";
 
 /* ---------- Serveur local ---------- */
 
-let server = null;
-let dataDir = "";
-
-async function healthy() {
+async function healthy(base = BASE) {
   try {
-    const response = await fetch(`${BASE}/api/health`);
+    const response = await fetch(`${base}/api/health`);
     return response.ok && (await response.json()).status === "ok";
   } catch {
     return false;
+  }
+}
+
+/** Serveurs lancés par le parcours (arrêtés et effacés à la fin). */
+const launched = [];
+
+/**
+ * Lance `wrangler dev` sur une base D1 neuve. `environment` : valeur de `ENVIRONMENT` (le
+ * parcours principal joue les essais, donc sur l'environnement de test ; une première vérification
+ * tourne en production, où les essais ne sont pas proposés).
+ */
+async function launchServer(port, environment) {
+  const dir = mkdtempSync(join(tmpdir(), "pilot5q-e2e-"));
+  const migrate = spawnSync(
+    WRANGLER,
+    ["d1", "migrations", "apply", "DB", "--local", "--persist-to", dir],
+    { cwd: API_DIR, encoding: "utf8", env: { ...process.env, CI: "1" } },
+  );
+  if (migrate.status !== 0)
+    throw new Error(`Migrations refusées :\n${migrate.stdout}${migrate.stderr}`);
+  const proc = spawn(
+    WRANGLER,
+    [
+      "dev",
+      "--port",
+      String(port),
+      "--persist-to",
+      dir,
+      "--var",
+      `SETUP_CODE:${SETUP_CODE}`,
+      "--var",
+      `ENVIRONMENT:${environment}`,
+      // Sans cela, wrangler dev présente au Worker l'adresse de la route de production
+      // (pilot5q.com) : les liens d'invitation, qui reprennent l'origine de la requête, la
+      // porteraient. En production, l'origine est celle du site appelé.
+      "--local-upstream",
+      `localhost:${port}`,
+    ],
+    { cwd: API_DIR, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, CI: "1" } },
+  );
+  launched.push({ proc, dir });
+  let log = "";
+  proc.stdout.on("data", (d) => (log += d));
+  proc.stderr.on("data", (d) => (log += d));
+  const base = `http://localhost:${port}`;
+  for (let i = 0; i < 120; i++) {
+    if (await healthy(base)) return { base, proc };
+    if (proc.exitCode !== null) break;
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  throw new Error(`wrangler dev n'a pas démarré :\n${log.slice(-2000)}`);
+}
+
+function stopServer(proc) {
+  if (proc && proc.exitCode === null) proc.kill("SIGTERM");
+}
+
+function stopAll() {
+  for (const { proc, dir } of launched) {
+    stopServer(proc);
+    rmSync(dir, { recursive: true, force: true });
   }
 }
 
@@ -91,46 +153,7 @@ async function startServer() {
     if (!(await healthy())) throw new Error(`Aucun serveur ne répond sur ${BASE}`);
     return;
   }
-  dataDir = mkdtempSync(join(tmpdir(), "pilot5q-e2e-"));
-  const migrate = spawnSync(
-    WRANGLER,
-    ["d1", "migrations", "apply", "DB", "--local", "--persist-to", dataDir],
-    { cwd: API_DIR, encoding: "utf8", env: { ...process.env, CI: "1" } },
-  );
-  if (migrate.status !== 0)
-    throw new Error(`Migrations refusées :\n${migrate.stdout}${migrate.stderr}`);
-  server = spawn(
-    WRANGLER,
-    [
-      "dev",
-      "--port",
-      String(PORT),
-      "--persist-to",
-      dataDir,
-      "--var",
-      `SETUP_CODE:${SETUP_CODE}`,
-      // Sans cela, wrangler dev présente au Worker l'adresse de la route de production
-      // (pilot5q.com) : les liens d'invitation, qui reprennent l'origine de la requête, la
-      // porteraient. En production, l'origine est celle du site appelé.
-      "--local-upstream",
-      `localhost:${PORT}`,
-    ],
-    { cwd: API_DIR, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, CI: "1" } },
-  );
-  let log = "";
-  server.stdout.on("data", (d) => (log += d));
-  server.stderr.on("data", (d) => (log += d));
-  for (let i = 0; i < 120; i++) {
-    if (await healthy()) return;
-    if (server.exitCode !== null) break;
-    await new Promise((r) => setTimeout(r, 500));
-  }
-  throw new Error(`wrangler dev n'a pas démarré :\n${log.slice(-2000)}`);
-}
-
-function stopServer() {
-  if (server && server.exitCode === null) server.kill("SIGTERM");
-  if (dataDir) rmSync(dataDir, { recursive: true, force: true });
+  await launchServer(PORT, "staging");
 }
 
 /* ---------- Compte rendu ---------- */
@@ -228,12 +251,111 @@ async function closeDrawer(page) {
     .catch(() => undefined);
 }
 
+/**
+ * Site officiel (ENVIRONMENT=production) : ni saison d'essai, ni lien « Démonstration », ni
+ * compte de démonstration affiché ; une saison d'essai déjà présente est signalée et se supprime
+ * (avec confirmation) pour démarrer la saison réelle, où TN 1 et TN 2 sont joués et le TN 3
+ * vient ensuite.
+ */
+async function productionProbe(browser) {
+  await step(
+    "(p) site officiel : pas d'essai, saison d'essai signalée puis remplacée par la saison réelle",
+    async () => {
+      const { base, proc } = await launchServer(PORT + 1, "production");
+      const context = await browser.newContext({ viewport: { width: 1680, height: 1000 } });
+      const page = await context.newPage();
+      pages.officiel = page;
+      page.on("dialog", (dialog) => void dialog.accept());
+      try {
+        const health = await (await fetch(`${base}/api/health`)).json();
+        check(health.environment === "production", `Environnement : ${health.environment}.`);
+        await page.goto(`${base}/?acces=responsable`);
+        await page
+          .getByRole("heading", { name: "Créer le compte du responsable national" })
+          .waitFor({ timeout: 30_000 });
+        check(
+          (await page.getByRole("button", { name: "Démonstration" }).count()) === 0,
+          "Lien « Démonstration » sur le site officiel.",
+        );
+        check(
+          (await page.locator("[data-environment]").count()) === 0,
+          "Ruban d'environnement de test sur le site officiel.",
+        );
+        await page.getByLabel("Code de mise en service").fill(SETUP_CODE);
+        await page.getByLabel("Identifiant").fill("officiel.e2e");
+        await page.getByLabel("Nom affiché").fill("Responsable officiel");
+        await page.getByLabel("Mot de passe (12 caractères au moins)").fill(ADMIN.password);
+        await page.getByLabel("Mot de passe, une seconde fois").fill(ADMIN.password);
+        await page.getByRole("button", { name: "Créer le compte et entrer" }).click();
+        await page
+          .getByRole("heading", { name: "Démarrer la saison 2026-2027 (état réel après le TN 2)" })
+          .waitFor({ timeout: 30_000 });
+        check(
+          (await page.getByRole("button", { name: "Charger la saison d'essai" }).count()) === 0,
+          "Saison d'essai proposée sur le site officiel.",
+        );
+        // Une saison d'essai déjà enregistrée (par exemple avant cette version) : signalée.
+        const put = await apiCall(page, "PUT", "/seasons/2026-2027", {
+          version: 0,
+          doc: {
+            id: "2026-2027",
+            kind: "test",
+            settings: {},
+            clubs: [],
+            stages: [],
+            players: [],
+            ranking: [],
+            registrations: {},
+            closures: {},
+            juniors: [],
+            updatedAt: new Date().toISOString(),
+          },
+        });
+        check(put.status === 200, `Saison d'essai non enregistrée (${put.status}).`);
+        await page.goto(`${base}/responsable`);
+        await page
+          .getByRole("heading", {
+            name: "La saison 2026-2027 enregistrée ici est une saison d'essai",
+          })
+          .waitFor({ timeout: 30_000 });
+        await page.getByRole("button", { name: "Supprimer la saison d'essai" }).click();
+        await page.getByRole("button", { name: "Démarrer la saison 2026-2027" }).click({
+          timeout: 30_000,
+        });
+        await page.getByText(/Enregistré sur le serveur/).waitFor({ timeout: 30_000 });
+        await page.goto(`${base}/responsable/tn/tn2-2026-2027`);
+        await page.getByText("Tournoi joué hors Pilot5Q.").waitFor({ timeout: 20_000 });
+        // Le TN 3 de Laxou est le prochain tournoi : à préparer, sans rejeu du week-end.
+        await page.goto(`${base}/responsable/tn/tn3-2026-2027`);
+        await page.getByRole("heading", { name: "TN 3 · Laxou" }).waitFor({ timeout: 20_000 });
+        check(
+          (await page.getByText("Tournoi joué hors Pilot5Q.").count()) === 0,
+          "Le TN 3 est marqué joué.",
+        );
+        check(
+          (await page
+            .getByRole("button", { name: "Jouer le week-end avec les scores réels" })
+            .count()) === 0,
+          "Rejeu du week-end proposé sur le site officiel.",
+        );
+        const ranking = await (await fetch(`${base}/api/public/ranking.json`)).json();
+        check(ranking.joueurs?.length === 129, "Classement officiel non publié.");
+        return "environnement production : ni lien ni compte de démonstration, pas de saison d'essai proposée ; saison d'essai signalée, supprimée après confirmation, saison réelle démarrée (TN 2 joué hors Pilot5Q, TN 3 Laxou à venir, 129 classés publiés)";
+      } finally {
+        await context.close();
+        stopServer(proc);
+      }
+    },
+  );
+}
+
 /* ---------- Parcours ---------- */
 
 async function main() {
   console.log(`Parcours de bout en bout du lot 2 sur ${BASE}`);
   await startServer();
   const browser = await chromium.launch(process.env.E2E_HEADED ? { headless: false } : undefined);
+  if (!EXTERNAL) await productionProbe(browser);
   const respContext = await browser.newContext({ viewport: { width: 1680, height: 1000 } });
   const djContext = await browser.newContext({ viewport: { width: 1680, height: 1000 } });
   const resp = await respContext.newPage();
@@ -878,7 +1000,7 @@ try {
   failure = error;
   console.log(`  ÉCHEC  ${current || "démarrage"}\n         ${String(error?.message ?? error)}`);
 } finally {
-  stopServer();
+  stopAll();
 }
 
 const failed = results.filter((r) => !r.ok);

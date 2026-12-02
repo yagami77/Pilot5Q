@@ -1,9 +1,10 @@
 /**
  * Première ouverture de l'espace du responsable.
  *
- * - Connecté au serveur (pilot5q.com) : choix principal « Démarrer la saison 2026-2027 (état réel
- *   après le TN 2) » ; choix secondaires « Saison d'essai : rejouer le TN 2 de Ronchin » (jamais
- *   publiée) et « Créer une saison vide ». Une seule saison par identifiant sur le serveur.
+ * - Connecté au serveur : choix principal « Démarrer la saison 2026-2027 (état réel après le
+ *   TN 2) » et « Créer une saison vide » ; sur le serveur de test seulement (jamais sur le site
+ *   officiel), « Saison d'essai : rejouer le TN 2 de Ronchin » (jamais publiée). Une seule saison
+ *   par identifiant sur le serveur.
  * - Session locale (GitHub Pages, démonstration) : charger la démonstration ou partir de zéro,
  *   comme avant.
  */
@@ -11,6 +12,7 @@ import { ArrowRight, FilePlus2, FlaskConical, Sparkles, Trophy } from "lucide-re
 import { useState } from "react";
 
 import { useServerSession } from "@/auth/context";
+import { useTrialsAllowed } from "@/server/environment";
 import { useToast } from "@/components/Toast";
 import { Button, Card, Chip, PageHead } from "@/components/ui";
 import inscriptions from "@/data/tn-exemple-inscriptions.json";
@@ -78,6 +80,8 @@ function EmptySeasonCard({
 
 function ServerWelcome() {
   const { start } = useSeason();
+  // Site officiel : pas de saison d'essai (décision du propriétaire, `server/environment.ts`).
+  const trials = useTrialsAllowed();
   const toast = useToast();
   const [busy, setBusy] = useState(false);
   const [refusal, setRefusal] = useState("");
@@ -143,40 +147,42 @@ function ServerWelcome() {
             Démarrer la saison {real}
           </Button>
         </Card>
-        <Card
-          className="animate-fade-up flex flex-col [animation-delay:80ms]"
-          bodyClassName="flex flex-1 flex-col gap-4 p-6"
-        >
-          <span className="bg-gold-soft text-gold-ink grid size-11 place-items-center rounded-[12px]">
-            <FlaskConical className="size-5" aria-hidden="true" />
-          </span>
-          <div>
-            <h2 className="text-[20px]">Saison d'essai : rejouer le TN 2 de Ronchin</h2>
-            <p className="text-ink-muted mt-1">
-              La saison telle qu'elle était avant le TN 2, avec les {ORDER.length + FORFAITS.length}{" "}
-              inscrits de Ronchin, pour s'exercer (ouverture au DJ, saisie, clôture). Rien n'en est
-              publié. Même identifiant ({real}) que la saison réelle : il faudra la supprimer pour
-              démarrer celle-ci.
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <Chip tone="gold">saison d'essai</Chip>
-            <Chip tone="grey">jamais publiée</Chip>
-          </div>
-          <Button
-            size="lg"
-            className="mt-auto self-start"
-            disabled={busy}
-            onClick={() =>
-              void launch(
-                testSeason(ORDER, FORFAITS),
-                "Saison d'essai chargée : enregistrement sur le serveur…",
-              )
-            }
+        {trials ? (
+          <Card
+            className="animate-fade-up flex flex-col [animation-delay:80ms]"
+            bodyClassName="flex flex-1 flex-col gap-4 p-6"
           >
-            Charger la saison d'essai
-          </Button>
-        </Card>
+            <span className="bg-gold-soft text-gold-ink grid size-11 place-items-center rounded-[12px]">
+              <FlaskConical className="size-5" aria-hidden="true" />
+            </span>
+            <div>
+              <h2 className="text-[20px]">Saison d'essai : rejouer le TN 2 de Ronchin</h2>
+              <p className="text-ink-muted mt-1">
+                La saison telle qu'elle était avant le TN 2, avec les{" "}
+                {ORDER.length + FORFAITS.length} inscrits de Ronchin, pour s'exercer (ouverture au
+                DJ, saisie, clôture). Rien n'en est publié. Même identifiant ({real}) que la saison
+                réelle : il faudra la supprimer pour démarrer celle-ci.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Chip tone="gold">saison d'essai</Chip>
+              <Chip tone="grey">jamais publiée</Chip>
+            </div>
+            <Button
+              size="lg"
+              className="mt-auto self-start"
+              disabled={busy}
+              onClick={() =>
+                void launch(
+                  testSeason(ORDER, FORFAITS),
+                  "Saison d'essai chargée : enregistrement sur le serveur…",
+                )
+              }
+            >
+              Charger la saison d'essai
+            </Button>
+          </Card>
+        ) : null}
         <EmptySeasonCard
           className="[animation-delay:160ms]"
           onCreate={(season) => void launch(emptySeason(season), `Saison ${season} créée`)}

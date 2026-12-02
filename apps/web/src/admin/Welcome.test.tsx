@@ -1,6 +1,8 @@
 /**
- * Accueil du responsable connecté au serveur : saison réelle (choix principal), saison d'essai,
- * saison vide ; une seule saison par identifiant ; bandeau permanent d'une saison d'essai.
+ * Accueil du responsable connecté au serveur. Serveur de test : saison réelle (choix principal),
+ * saison d'essai, saison vide ; une seule saison par identifiant ; bandeau permanent d'une saison
+ * d'essai. Site officiel (environnement « production », ou absent) : ni saison d'essai, ni essai ;
+ * une saison d'essai existante est signalée et se supprime pour démarrer la saison réelle.
  */
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -28,6 +30,7 @@ vi.mock("idb-keyval", () => ({
 const server = {
   seasons: new Map<string, { version: number; doc: { id: string } }>(),
   puts: [] as { path: string; body: { version: number; doc: Record<string, unknown> } }[],
+  deleted: [] as string[],
 };
 const fakeApi: ApiClient = {
   async get<T>(path: string): Promise<T> {
@@ -58,7 +61,11 @@ const fakeApi: ApiClient = {
     return { id: b.doc.id, version: b.version + 1 } as T;
   },
   post: <T,>() => Promise.resolve({ ok: true } as T),
-  del: <T,>() => Promise.resolve({ ok: true } as T),
+  async del<T>(path: string): Promise<T> {
+    server.deleted.push(path);
+    server.seasons.delete(decodeURIComponent(path.slice(9)));
+    return { ok: true } as T;
+  },
   patch: <T,>() => Promise.reject<T>(new Error("inutilisé")),
 };
 
@@ -73,17 +80,24 @@ const { memorySessionCache, ServerAuthProvider } = await import("@/auth/server")
 const { ToastProvider } = await import("@/components/Toast");
 const { setStorageScope } = await import("@/lib/storageScope");
 const { AdminLayout } = await import("./AdminLayout");
-const { testSeason } = await import("./demo");
+const { demoSeason, testSeason } = await import("./demo");
+const { realSeason } = await import("./realSeason");
+const { EnvironmentOverride } = await import("@/server/environment");
+const { TournamentProvider } = await import("@/store/tournament");
 
-function mount() {
+function mount(environment: string | null) {
   const wrapper = ({ children }: { children: ReactNode }) => (
-    <SessionProvider
-      provider={new LocalAuthProvider(memoryStore())}
-      serverProvider={new ServerAuthProvider(fakeApi, memorySessionCache())}
-      detect={async () => "server"}
-    >
-      <ToastProvider>{children}</ToastProvider>
-    </SessionProvider>
+    <EnvironmentOverride value={environment}>
+      <SessionProvider
+        provider={new LocalAuthProvider(memoryStore())}
+        serverProvider={new ServerAuthProvider(fakeApi, memorySessionCache())}
+        detect={async () => "server"}
+      >
+        <TournamentProvider persist={false}>
+          <ToastProvider>{children}</ToastProvider>
+        </TournamentProvider>
+      </SessionProvider>
+    </EnvironmentOverride>
   );
   return render(
     <MemoryRouter initialEntries={["/responsable"]}>
@@ -97,29 +111,30 @@ function mount() {
   );
 }
 
+const REAL = "Démarrer la saison 2026-2027 (état réel après le TN 2)";
+const TRIAL = "Saison d'essai : rejouer le TN 2 de Ronchin";
+const slow = { timeout: 15_000 };
+
 beforeEach(() => {
   idb.clear();
   server.seasons.clear();
   server.puts = [];
+  server.deleted = [];
   window.localStorage.clear();
   setStorageScope("local");
 });
 
 // Rendu de tout l'espace du responsable avec une saison réelle : lent sur une machine chargée.
-describe("accueil du responsable sur le serveur", { timeout: 30_000 }, () => {
+describe("accueil du responsable sur le serveur de test", { timeout: 30_000 }, () => {
   it("trois choix ; « Démarrer la saison 2026-2027 » crée la saison réelle sur le serveur", async () => {
-    mount();
-    await screen.findByRole(
-      "heading",
-      { name: "Démarrer la saison 2026-2027 (état réel après le TN 2)" },
-      { timeout: 15_000 },
-    );
-    expect(screen.getByRole("heading", { name: "Saison d'essai : rejouer le TN 2 de Ronchin" }));
+    mount("staging");
+    await screen.findByRole("heading", { name: REAL }, slow);
+    expect(screen.getByRole("heading", { name: TRIAL }));
     expect(screen.getByRole("heading", { name: "Créer une saison vide" }));
     expect(screen.queryByText("Charger la démonstration")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Démarrer la saison 2026-2027" }));
-    await screen.findByText("Tableau de bord ouvert", {}, { timeout: 15_000 });
-    await waitFor(() => expect(server.puts).toHaveLength(1), { timeout: 15_000 });
+    await screen.findByText("Tableau de bord ouvert", {}, slow);
+    await waitFor(() => expect(server.puts).toHaveLength(1), slow);
     const { body } = server.puts[0]!;
     expect(body.version).toBe(0);
     expect(body.doc.kind).toBeUndefined();
@@ -129,24 +144,24 @@ describe("accueil du responsable sur le serveur", { timeout: 30_000 }, () => {
   });
 
   it("la saison d'essai porte son marqueur et un bandeau permanent « rien n'est publié »", async () => {
-    mount();
-    fireEvent.click(await screen.findByRole("button", { name: "Charger la saison d'essai" }));
-    await screen.findByText("Tableau de bord ouvert", {}, { timeout: 15_000 });
-    await waitFor(() => expect(server.puts).toHaveLength(1), { timeout: 15_000 });
+    mount("staging");
+    fireEvent.click(await screen.findByRole("button", { name: "Charger la saison d'essai" }, slow));
+    await screen.findByText("Tableau de bord ouvert", {}, slow);
+    await waitFor(() => expect(server.puts).toHaveLength(1), slow);
     expect(server.puts[0]!.body.doc.kind).toBe("test");
     expect(screen.getByRole("note").textContent).toContain("Saison d'essai : rien n'est publié.");
   });
 
-  it("une saison d'essai déjà sur le serveur est reconnue (bandeau) ; une seule saison par identifiant", async () => {
+  it("une saison d'essai déjà sur le serveur est reconnue (bandeau) ; on y travaille", async () => {
     server.seasons.set("2026-2027", { version: 3, doc: testSeason([]) });
-    mount();
-    await screen.findByText("Tableau de bord ouvert", {}, { timeout: 15_000 });
+    mount("staging");
+    await screen.findByText("Tableau de bord ouvert", {}, slow);
     expect(screen.getByRole("note").textContent).toContain("supprimez d'abord celle-ci");
   });
 
   it("démarrer une saison dont l'identifiant existe déjà sur le serveur : refusé, avec la marche à suivre", async () => {
-    mount();
-    const start = await screen.findByRole("button", { name: "Démarrer la saison 2026-2027" });
+    mount("staging");
+    const start = await screen.findByRole("button", { name: "Démarrer la saison 2026-2027" }, slow);
     // Créée entre-temps depuis un autre appareil.
     server.seasons.set("2026-2027", { version: 1, doc: testSeason([]) });
     fireEvent.click(start);
@@ -154,5 +169,54 @@ describe("accueil du responsable sur le serveur", { timeout: 30_000 }, () => {
     expect(alert.textContent).toContain("existe déjà sur le serveur");
     expect(alert.textContent).toContain("Supprimez-la d'abord");
     expect(server.puts).toHaveLength(0);
+  });
+});
+
+describe("site officiel (production)", { timeout: 30_000 }, () => {
+  for (const environment of ["production", null]) {
+    it(`environnement ${environment ?? "absent"} : la saison réelle et la saison vide, pas d'essai`, async () => {
+      mount(environment);
+      await screen.findByRole("heading", { name: REAL }, slow);
+      expect(screen.getByRole("heading", { name: "Créer une saison vide" }));
+      expect(screen.queryByRole("heading", { name: TRIAL })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Charger la saison d'essai" })).toBeNull();
+    });
+  }
+
+  it("une saison d'essai existante est signalée, et sa suppression (confirmée) ouvre la saison réelle", async () => {
+    server.seasons.set("2026-2027", { version: 3, doc: testSeason([]) });
+    mount("production");
+    await screen.findByRole(
+      "heading",
+      { name: "La saison 2026-2027 enregistrée ici est une saison d'essai" },
+      slow,
+    );
+    // Rien d'autre n'est proposé : ni les sections, ni le tableau de bord.
+    expect(screen.queryByText("Tableau de bord ouvert")).toBeNull();
+    expect(screen.queryByRole("navigation", { name: "Sections" })).toBeNull();
+    const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValue(true);
+    const button = screen.getByRole("button", { name: "Supprimer la saison d'essai" });
+    fireEvent.click(button);
+    expect(server.deleted).toEqual([]);
+    fireEvent.click(button);
+    await screen.findByRole("heading", { name: REAL }, slow);
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(server.deleted).toEqual(["/seasons/2026-2027"]);
+    expect(screen.queryByRole("heading", { name: TRIAL })).toBeNull();
+    confirm.mockRestore();
+  });
+
+  it("l'ancienne démonstration, sans marqueur, est traitée de même", async () => {
+    server.seasons.set("2026-2027", { version: 7, doc: demoSeason([]) });
+    mount("production");
+    await screen.findByRole("button", { name: "Supprimer la saison d'essai" }, slow);
+  });
+
+  it("la saison réelle s'ouvre normalement, sans bandeau", async () => {
+    server.seasons.set("2026-2027", { version: 2, doc: realSeason() });
+    mount("production");
+    await screen.findByText("Tableau de bord ouvert", {}, slow);
+    expect(document.querySelector("[data-test-season]")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Supprimer la saison d'essai" })).toBeNull();
   });
 });

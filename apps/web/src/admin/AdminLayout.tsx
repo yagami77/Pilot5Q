@@ -7,6 +7,7 @@ import {
   LayoutDashboard,
   MapPin,
   Settings,
+  Trash2,
   TriangleAlert,
   Trophy,
   Users,
@@ -17,13 +18,16 @@ import { NavLink, Outlet, useLocation } from "react-router";
 
 import { useAuth, useServerSession } from "@/auth/context";
 import { useToast } from "@/components/Toast";
-import { Banner, Button, cx } from "@/components/ui";
+import { Banner, Button, Card, cx } from "@/components/ui";
+import { useTrialsAllowed } from "@/server/environment";
 
 import { AdminTopBar } from "./AdminTopBar";
+import type { SeasonDocument } from "./persistence";
 import { isTestSeason } from "./seasonKind";
 import { setRole } from "./role";
 import { SeasonProvider, useSeason } from "./store";
 import { downloadText, frDateTime } from "./ui";
+import { useDeleteSeason } from "./useDeleteSeason";
 import { Welcome } from "./Welcome";
 
 const SECTIONS = [
@@ -156,13 +160,14 @@ function ServerNotices() {
 }
 
 /**
- * Saison d'essai sur le serveur : bandeau discret mais permanent. Le serveur ne publie rien d'une
- * saison d'essai (ni `ranking.json`, ni `tn.json`).
+ * Saison d'essai sur le serveur de test : bandeau discret mais permanent. Le serveur ne publie
+ * rien d'une saison d'essai (ni `ranking.json`, ni `tn.json`).
  */
 function TestSeasonNotice() {
   const { doc } = useSeason();
   const server = useServerSession();
-  if (!server || !doc || !isTestSeason(doc)) return null;
+  const trials = useTrialsAllowed();
+  if (!server || !trials || !doc || !isTestSeason(doc)) return null;
   return (
     <div
       role="note"
@@ -182,9 +187,50 @@ function TestSeasonNotice() {
   );
 }
 
+/**
+ * Site officiel (production) : une saison d'essai, ou l'ancienne saison de démonstration, n'y a
+ * pas sa place. L'écran le dit et propose de la supprimer (avec confirmation) pour démarrer la
+ * saison réelle ; rien d'autre n'est proposé tant qu'elle est là.
+ */
+function OfficialTestSeason({ doc }: { doc: SeasonDocument }) {
+  const { remove, purging } = useDeleteSeason();
+  return (
+    <Card className="border-alert-soft mt-4" bodyClassName="flex flex-col gap-3 p-6">
+      <span className="bg-alert-soft text-alert-ink grid size-11 place-items-center rounded-[12px]">
+        <TriangleAlert className="size-5" aria-hidden="true" />
+      </span>
+      <h2 className="text-[20px]">La saison {doc.id} enregistrée ici est une saison d'essai</h2>
+      <p className="text-ink-muted max-w-3xl text-[14px]">
+        Elle a été créée pour rejouer le TN 2 de Ronchin (saison d'essai ou ancienne démonstration).
+        Sur le site officiel, la saison doit être l'état réel : TN 1 et TN 2 joués, prochain tournoi
+        le TN 3. Supprimez cette saison d'essai (avec ses tournois d'essai et les accès de leurs
+        directeurs de jeu) pour démarrer la saison réelle {doc.id}.
+      </p>
+      <div>
+        <Button
+          variant="danger"
+          icon={Trash2}
+          disabled={purging}
+          onClick={() =>
+            remove(
+              doc,
+              `Supprimer définitivement la saison d'essai ${doc.id} du serveur, avec ses tournois d'essai et les accès de leurs directeurs de jeu ? Vous pourrez ensuite démarrer la saison réelle.`,
+            )
+          }
+        >
+          Supprimer la saison d'essai
+        </Button>
+      </div>
+    </Card>
+  );
+}
+
 function Shell() {
   const { ready, doc } = useSeason();
   const location = useLocation();
+  const server = useServerSession();
+  const trials = useTrialsAllowed();
+  const blocked = Boolean(server && doc && !trials && isTestSeason(doc));
   if (!ready) {
     return (
       <div className="text-ink-muted grid min-h-[60vh] place-items-center text-sm">
@@ -195,11 +241,13 @@ function Shell() {
   return (
     <>
       <AdminTopBar />
-      {doc ? <AdminNav /> : null}
+      {doc && !blocked ? <AdminNav /> : null}
       <main className="mx-auto max-w-[1440px] px-4 pt-3 pb-20">
         <ServerNotices />
         <TestSeasonNotice />
-        {doc ? (
+        {doc && blocked ? (
+          <OfficialTestSeason doc={doc} />
+        ) : doc ? (
           <AnimatePresence mode="wait" initial={false}>
             <motion.div
               key={location.pathname}
