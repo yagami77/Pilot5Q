@@ -7,10 +7,22 @@ continue hors ligne. Voir « Modes », « Synchronisation du journal » et « R�
 
 ## Architecture
 
-- **Un seul Worker Cloudflare**, `pilot5q`, servi sur `pilot5q.com` et `www.pilot5q.com` :
+- **Deux environnements**, même code (voir « Déploiement ») :
+
+  | Environnement    | Worker         | Base D1        | Domaine            | `ENVIRONMENT` | Déployé par                                       |
+  | ---------------- | -------------- | -------------- | ------------------ | ------------- | ------------------------------------------------- |
+  | production       | `pilot5q`      | `pilot5q`      | `pilot5q.com`      | `production`  | push sur `production` ou `main`, lancement manuel |
+  | test (`staging`) | `pilot5q-test` | `pilot5q-test` | `test.pilot5q.com` | `staging`     | push sur `claude/**`, lancement manuel            |
+
+  `GET /api/health` donne l'environnement ; hors production, l'interface affiche en haut de
+  chaque page un ruban permanent « Environnement de test ». Les deux bases sont séparées : comptes,
+  saisons et tournois de test n'atteignent jamais la production.
+
+- **Un Worker Cloudflare par environnement**, `pilot5q` servi sur `pilot5q.com` et
+  `www.pilot5q.com` :
   - le site statique (`apps/web/dist`, repli SPA) est servi directement par Cloudflare ;
   - seules les adresses `/api/*` exécutent le Worker (`run_worker_first`).
-- **Une base D1** (SQLite), `pilot5q`, liaison `DB`. Schéma par migrations SQL
+- **Une base D1** (SQLite) par environnement, `pilot5q` ou `pilot5q-test`, liaison `DB`. Schéma par migrations SQL
   (`apps/api/migrations/`), jamais à la main.
 - Le Worker (TypeScript strict, routeur Hono) importe le moteur `@pilot5q/domain` depuis ses
   sources, comme `apps/web`. Un tournoi reste un journal d'événements rejoué par le domaine ; une
@@ -490,8 +502,25 @@ garde une capture de chaque contexte en cas d'échec.
 
 ## Déploiement
 
-`.github/workflows/deploy-cloudflare.yml`, sur push de `main` et `claude/**` : build de
-`apps/web` avec `BASE_PATH=/`, migrations D1 distantes, `wrangler deploy`.
+`.github/workflows/deploy-cloudflare.yml` : build de `apps/web` avec `BASE_PATH=/`, migrations D1
+distantes de l'environnement visé, `wrangler deploy`. Le résumé de l'exécution dit en clair
+« Déployé sur test.pilot5q.com » ou « Déployé en production (pilot5q.com) ».
+
+- **Push sur `claude/**`** (branches de travail des sessions) : environnement de **test**
+  (`--env staging` : Worker `pilot5q-test`, base `pilot5q-test`, `test.pilot5q.com`). La
+  production n'est pas touchée.
+- **Production** (`pilot5q.com`) : push sur la branche `production` ou sur `main`, ou lancement
+  manuel (GitHub, Actions, « Deploy Cloudflare », « Run workflow », choisir la branche et la cible
+  `production`).
+- **Promouvoir en production** ce qui a été vérifié sur `test.pilot5q.com` : soit pousser le
+  même commit sur `production` (`git push origin <commit>:production`, la branche est créée au
+  premier push), soit le lancement manuel ci-dessus sur la branche vérifiée. Les migrations de la
+  base de production partent avec le déploiement ; une migration se vérifie donc d'abord sur la
+  base de test.
+- **Mise en service de l'environnement de test** : la base `pilot5q-test` part vide. Poser le
+  secret `SETUP_CODE` du Worker `pilot5q-test` (même procédure que « Première mise en service »,
+  en remplaçant `scripts/pilot5q` par `scripts/pilot5q-test` dans l'adresse de l'API Cloudflare),
+  puis créer le premier compte sur `https://test.pilot5q.com/?acces=responsable`.
 
 - **Un seul secret GitHub** : `CLOUDFLARE_API_TOKEN` (droits : Workers Scripts, Workers Routes
   sur la zone pilot5q.com, DNS, Zone en lecture, D1 en écriture). S'il est absent, le workflow se
@@ -500,7 +529,8 @@ garde une capture de chaque contexte en cas d'échec.
   `wrangler deploy` échoue à l'envoi des fichiers statiques : le relais sécurisé de la session
   remplace l'en-tête d'autorisation par le jeton d'API, alors que cet envoi exige le jeton
   temporaire de la session d'upload (401).
-- GitHub Pages (`deploy-pages.yml`, base `/Pilot5Q/`) reste l'environnement de recette.
+- GitHub Pages (`deploy-pages.yml`, base `/Pilot5Q/`) reste la version locale de démonstration
+  (tout dans le navigateur, sans serveur).
 
 ## Mesure : coût du contrôle serveur et offre gratuite
 

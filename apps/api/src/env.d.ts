@@ -10,6 +10,11 @@ declare namespace Cloudflare {
      * création du premier responsable par `POST /api/setup`. Voir docs/SERVEUR.md.
      */
     SETUP_CODE?: string;
+    /**
+     * Environnement du déploiement : `production` (pilot5q.com, par défaut) ou `staging`
+     * (test.pilot5q.com). Voir `wrangler.jsonc`.
+     */
+    ENVIRONMENT?: string;
     /** Identifiant du déploiement en cours. */
     CF_VERSION_METADATA?: WorkerVersionMetadata;
   }

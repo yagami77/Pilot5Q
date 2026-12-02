@@ -4,6 +4,7 @@ import { BrowserRouter, Navigate, Route, Routes } from "react-router";
 import { adminRoutes } from "@/admin/routes";
 import { RequireCockpit } from "@/auth/guards";
 import { InvitationPage } from "@/auth/InvitationPage";
+import { EnvironmentRibbon } from "@/components/EnvironmentRibbon";
 import { ToastProvider } from "@/components/Toast";
 import { PrintView } from "@/print/PrintView";
 import { TournamentProvider } from "@/store/tournament";
@@ -18,6 +19,7 @@ export default function App() {
         <TournamentProvider>
           <ToastProvider>
             <div className="tricolore" aria-hidden="true" />
+            <EnvironmentRibbon />
             <Routes>
               <Route path="/" element={<Home />} />
               <Route path="/invitation/:token" element={<InvitationPage />} />

@@ -1,5 +1,10 @@
 // Configuration du Worker Cloudflare de Pilot5Q : un seul Worker sert le site statique
 // (`apps/web/dist`) et l'API sous `/api/*`, avec une base D1. Voir `docs/SERVEUR.md`.
+//
+// Deux environnements :
+// - production (par défaut) : Worker `pilot5q`, base `pilot5q`, pilot5q.com ;
+// - test (`--env staging`) : Worker `pilot5q-test`, base `pilot5q-test`, test.pilot5q.com.
+// Le déploiement passe uniquement par `.github/workflows/deploy-cloudflare.yml`.
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "pilot5q",
@@ -44,8 +49,32 @@
     // calcul de l'offre gratuite ; 100 000 (le plafond des Workers) avec l'offre payante. Voir la
     // mesure dans docs/SERVEUR.md.
     "PBKDF2_ITERATIONS": "50000",
+    // Environnement donné par `GET /api/health` (ruban « Environnement de test » hors production).
+    "ENVIRONMENT": "production",
   },
   "observability": {
     "enabled": true,
+  },
+  "env": {
+    // Environnement de test : même code, autre Worker, autre base, autre domaine. Les liaisons et
+    // les variables ne s'héritent pas de la configuration principale : elles sont répétées ici.
+    "staging": {
+      "name": "pilot5q-test",
+      "routes": [{ "pattern": "test.pilot5q.com", "custom_domain": true }],
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "pilot5q-test",
+          // Base D1 de test (vide à sa création, identifiant non secret).
+          "database_id": "791ce272-2f8c-4ca1-b3f0-323da3714096",
+          "migrations_dir": "migrations",
+        },
+      ],
+      "version_metadata": { "binding": "CF_VERSION_METADATA" },
+      "vars": {
+        "PBKDF2_ITERATIONS": "50000",
+        "ENVIRONMENT": "staging",
+      },
+    },
   },
 }

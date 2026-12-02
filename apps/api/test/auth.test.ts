@@ -35,7 +35,9 @@ describe("santé", () => {
   it("GET /api/health répond sans connexion", async () => {
     const response = await call("GET", "/api/health");
     expect(response.status).toBe(200);
-    expect(response.body).toEqual({ status: "ok", db: true });
+    expect(response.body).toEqual({ status: "ok", db: true, environment: "production" });
+    const staging = await call("GET", "/api/health", { env: { ENVIRONMENT: "staging" } });
+    expect(staging.body).toEqual({ status: "ok", db: true, environment: "staging" });
   });
 
   it("une adresse inconnue de l'API répond 404 en JSON", async () => {

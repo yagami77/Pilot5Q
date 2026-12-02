@@ -1,9 +1,9 @@
 # Pilot5Q — contexte pour les agents
 
 Application web de gestion des Tournois Nationaux de billard 5-Quilles (FFB). Interface en
-français. Deux modes détectés à l'exécution : « serveur » (pilot5q.com, `wrangler dev` : sessions,
-saison et journaux synchronisés avec l'API) et « local » (GitHub Pages, `pnpm dev` : tout dans le
-navigateur). La démonstration reste locale dans les deux modes.
+français. Deux modes détectés à l'exécution : « serveur » (pilot5q.com, test.pilot5q.com,
+`wrangler dev` : sessions, saison et journaux synchronisés avec l'API) et « local » (GitHub Pages,
+`pnpm dev` : tout dans le navigateur). La démonstration reste locale dans les deux modes.
 
 ## Sources de vérité
 
@@ -68,8 +68,14 @@ pnpm --filter @pilot5q/api e2e            # parcours de bout en bout (Playwright
 - `.github/workflows/ci.yml` : lint, typecheck, test, build sur chaque push et pull request.
 - `.github/workflows/deploy-pages.yml` : push sur `main` ou `claude/**` → build de `apps/web` avec
   `BASE_PATH=/Pilot5Q/` → GitHub Pages. `scripts/postbuild.mjs` copie `index.html` en `404.html`.
-- `.github/workflows/deploy-cloudflare.yml` : push sur `main` ou `claude/**` → build de `apps/web`
-  avec `BASE_PATH=/` → migrations D1 → `wrangler deploy` (pilot5q.com). Sans le secret
-  `CLOUDFLARE_API_TOKEN`, il se termine en succès sans rien déployer. Ne pas lancer
-  `wrangler deploy` ni `--remote` depuis une session d'agent : le déploiement passe par ce workflow.
+- `.github/workflows/deploy-cloudflare.yml`, deux environnements (Worker et base D1 séparés,
+  `apps/api/wrangler.jsonc`) :
+  - push sur `claude/**` → **test** : build de `apps/web` (`BASE_PATH=/`) → migrations de la base
+    `pilot5q-test` → `wrangler deploy --env staging` (`test.pilot5q.com`, ruban « Environnement de
+    test ») ;
+  - push sur `production` ou `main`, ou lancement manuel avec la cible `production` →
+    **production** (`pilot5q.com`, base `pilot5q`). Promouvoir en production = pousser le commit
+    vérifié sur `production` (ou lancement manuel) : à la demande du propriétaire seulement.
+    Sans le secret `CLOUDFLARE_API_TOKEN`, il se termine en succès sans rien déployer. Ne pas lancer
+    `wrangler deploy` ni `--remote` depuis une session d'agent : le déploiement passe par ce workflow.
 - `pnpm-lock.yaml` est versionné ; CI installe avec `--frozen-lockfile`.

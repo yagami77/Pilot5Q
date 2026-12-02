@@ -39,7 +39,9 @@ api.get("/health", async (c) => {
     .first<{ ok: number }>()
     .then((row) => row?.ok === 1)
     .catch(() => false);
-  return c.json({ status: db ? "ok" : "degraded", db }, db ? 200 : 503);
+  // Environnement du déploiement : « production » (pilot5q.com) ou « staging » (test.pilot5q.com).
+  const environment = c.env.ENVIRONMENT?.trim() || "production";
+  return c.json({ status: db ? "ok" : "degraded", db, environment }, db ? 200 : 503);
 });
 
 api.route("/setup", setup);
