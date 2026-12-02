@@ -411,8 +411,10 @@ conflit : le serveur nomme l'opération déjà passée (`ops`), elle n'est ni re
   tournoi restent sur l'appareil et ne partent que quand ce tournoi est rouvert dans le cockpit.
 - Chaque onglet visible interroge le serveur toutes les 5 secondes : 720 requêtes par heure et par
   appareil, à rapporter aux 100 000 requêtes par jour de l'offre gratuite.
-- La touche Entrée de la saisie enregistre parfois deux fois le même score (comportement
-  antérieur au serveur) : sans effet sur le tournoi, mais c'est une opération de plus.
+- Saisie d'un score (corrigé au lot 3) : une validation donne un seul événement `score.entered`,
+  aucun si le score n'a pas changé ; un match en un set n'est enregistré qu'au moment où le focus
+  quitte le match (plus de score à moitié saisi dans le journal), un match en plusieurs sets à
+  chaque set validé. « Annuler » retire donc la saisie en une seule action.
 - Coûts non mesurés sur Cloudflare : la mise en service, la connexion, l'acceptation d'un lien et
   chacune des deux requêtes du changement de mot de passe (un hachage chacune, environ 6 ms d'après
   le banc), et le rejeu complet d'une annulation (voir « Mesure »).

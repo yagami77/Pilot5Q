@@ -8,7 +8,7 @@
 import type { Match } from "@pilot5q/domain";
 import { Check, ChevronLeft, ChevronRight, UserX, X } from "lucide-react";
 import { AnimatePresence, LayoutGroup, motion } from "motion/react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { forfaitsOf, isValidScore, matchOutcome, matchWinner } from "@/lib/engine";
 import { nice, shortName } from "@/lib/format";
@@ -26,6 +26,7 @@ import {
   ScoreEditor,
   draftMatch,
   draftOf,
+  recordedKey,
   scoreOf,
   scoreState,
   type ScoreDraft,
@@ -108,7 +109,18 @@ function DrawerBody({
   const d = phaseDistance(state, phase);
   const editLock = useEditLock();
   const locked = Boolean(state.closed[phase]) || editLock;
-  const [drafts, setDrafts] = useState<Record<string, ScoreDraft>>({});
+  // Brouillon d'un match, avec le score enregistré au moment de la saisie : si le match change
+  // ailleurs (annulation, autre appareil), le brouillon ne vaut plus et la case montre le match.
+  const [drafts, setDrafts] = useState<Record<string, { draft: ScoreDraft; base: string }>>({});
+  const draftFor = useCallback(
+    (m: Match): ScoreDraft | null => {
+      const entry = drafts[m.id];
+      return entry && entry.base === recordedKey(m) ? entry.draft : null;
+    },
+    [drafts],
+  );
+  const keep = (m: Match) => (nd: ScoreDraft) =>
+    setDrafts((all) => ({ ...all, [m.id]: { draft: nd, base: recordedKey(m) } }));
   const rootRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -129,11 +141,11 @@ function DrawerBody({
     return {
       ...poule,
       matches: poule.matches.map((m) => {
-        const dr = drafts[m.id];
+        const dr = draftFor(m);
         return dr ? draftMatch(m, dr, d) : m;
       }),
     };
-  }, [poule, drafts, d]);
+  }, [poule, draftFor, d]);
 
   if (!poule || !merged) return null;
 
@@ -155,11 +167,13 @@ function DrawerBody({
       type: "score.entered",
       payload: { phase, matchId: m.id, sa: s.sa, sb: s.sb, setsA: s.setsA, setsB: s.setsB },
     });
+    // Le brouillon vaut désormais pour le score enregistré : une annulation le fera tomber.
+    setDrafts((all) => ({ ...all, [m.id]: { draft, base: recordedKey(s) } }));
   };
 
   const commitAll = () => {
     for (const m of poule.matches) {
-      const dr = drafts[m.id];
+      const dr = draftFor(m);
       if (dr) commit(m, dr);
     }
   };
@@ -214,7 +228,7 @@ function DrawerBody({
             {ordered.map((om, i) => {
               const m = om.match;
               const base = poule.matches.find((x) => x.id === m.id) ?? m;
-              const draft = drafts[m.id] ?? draftOf(base, d);
+              const draft = draftFor(base) ?? draftOf(base, d);
               const valid = isValidScore(m, d);
               // Incohérent, à ne pas confondre avec un match en plusieurs sets en cours
               const invalid = scoreState(m, d) === "invalid";
@@ -246,7 +260,7 @@ function DrawerBody({
                   who={who}
                   match={base}
                   draft={draft}
-                  onDraft={(nd) => setDrafts({ ...drafts, [m.id]: nd })}
+                  onDraft={keep(base)}
                   onCommit={(nd) => commit(base, nd)}
                   disabled={locked || ff}
                   idBase={`m-${m.id}`}
@@ -285,7 +299,7 @@ function DrawerBody({
                         match={base}
                         distance={d}
                         draft={draft}
-                        onDraft={(nd) => setDrafts({ ...drafts, [m.id]: nd })}
+                        onDraft={keep(base)}
                         onCommit={(nd) => commit(base, nd)}
                         disabled={locked || ff}
                         idBase={`m-${m.id}`}

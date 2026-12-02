@@ -180,12 +180,95 @@ function focusNext(el: HTMLInputElement, preferSibling: boolean) {
   root?.querySelector<HTMLButtonElement>("[data-score-submit]:not(:disabled)")?.focus();
 }
 
+/** Score à enregistrer, sous une forme comparable (match enregistré ou brouillon). */
+export const recordedKey = (s: {
+  sa: number | null;
+  sb: number | null;
+  setsA?: number[] | null;
+  setsB?: number[] | null;
+}) => JSON.stringify([s.sa, s.sb, s.setsA ?? null, s.setsB ?? null]);
+
+/** `el` est-il une case de score du match `matchId` ? */
+function inMatch(el: EventTarget | Element | null, matchId: string): boolean {
+  return (
+    el instanceof HTMLElement &&
+    el.matches("input[data-score]") &&
+    el.closest("[data-match]")?.getAttribute("data-match") === matchId
+  );
+}
+
+/**
+ * Enregistrement d'un score, une seule fois par score.
+ *
+ * Correction du lot 3 : Entrée enregistrait le score puis portait le focus sur la case suivante ;
+ * la case quittée l'enregistrait une seconde fois (`blur`), car le match du rendu en cours n'avait
+ * pas encore reçu le premier enregistrement — deux événements `score.entered` identiques, et
+ * « Annuler » qui semblait ne rien faire au premier clic. Désormais :
+ * - le brouillon le plus récent est gardé à part (`latest`), pour qu'un `blur` qui suit Espace
+ *   n'enregistre pas l'ancien brouillon ;
+ * - un score identique au dernier enregistré par cette case, ou à celui du match, n'est pas
+ *   renvoyé ;
+ * - `single` (match en un set) : passer d'une case à l'autre du même match n'enregistre rien ; le
+ *   score part quand le focus quitte le match, en une seule fois.
+ */
+function useScoreCommit({
+  match,
+  distance,
+  draft,
+  onDraft,
+  onCommit,
+  single,
+}: {
+  match: Match;
+  distance: Distance;
+  draft: ScoreDraft;
+  onDraft: (next: ScoreDraft) => void;
+  onCommit: (next: ScoreDraft) => void;
+  single: boolean;
+}) {
+  const latest = useRef(draft);
+  latest.current = draft;
+  const stored = recordedKey(match);
+  const sent = useRef(stored);
+  useEffect(() => {
+    // Le match a changé (enregistrement reçu, annulation, autre appareil) : c'est la référence.
+    sent.current = stored;
+  }, [stored]);
+  const commit = (next: ScoreDraft = latest.current) => {
+    const key = recordedKey(scoreOf(next, distance));
+    if (key === sent.current) return;
+    sent.current = key;
+    onCommit(next);
+  };
+  return {
+    setDraft(next: ScoreDraft) {
+      latest.current = next;
+      onDraft(next);
+    },
+    commit,
+    /** Case quittée : enregistre, sauf (un set) pour une autre case du même match. */
+    onBlur(e: { relatedTarget: EventTarget | null }) {
+      if (single && inMatch(e.relatedTarget, match.id)) return;
+      commit();
+    },
+    /** Après Entrée ou Espace et le passage à la case suivante. */
+    afterMove(el: HTMLElement, next?: ScoreDraft) {
+      const now = document.activeElement;
+      if (single && now !== el && inMatch(now, match.id)) return;
+      commit(next ?? latest.current);
+    },
+  };
+}
+
 export interface ScoreEditorProps {
   match: Match;
   distance: Distance;
   draft: ScoreDraft;
   onDraft: (next: ScoreDraft) => void;
-  /** Appelé quand une case perd le focus ou qu'Espace a été utilisé. */
+  /**
+   * Enregistrement du score : quand le focus quitte le match (ou, en plusieurs sets, une case),
+   * après Entrée ou Espace — jamais deux fois le même score (`useScoreCommit`).
+   */
   onCommit: (next: ScoreDraft) => void;
   disabled?: boolean;
   /** Mise en page : colonne (tiroir) ou ligne (barrages, tableaux). */
@@ -240,6 +323,7 @@ function SingleEditor({
   const valid = isValidScore(current, d);
   const bad = current.sa !== null && current.sb !== null && !valid;
   const shake = useShake(bad);
+  const save = useScoreCommit({ match, distance: d, draft, onDraft, onCommit, single: true });
 
   const field = (who: "a" | "b") => {
     const value = who === "a" ? draft.sa : draft.sb;
@@ -266,20 +350,15 @@ function SingleEditor({
           !win && valid && "lose",
           (value !== null && (value < 0 || value > d.pointsParSet)) || bad ? "err" : "",
         )}
-        onChange={(e) => onDraft(update(parse(e.target.value)))}
-        onBlur={() => onCommit(draft)}
+        onChange={(e) => save.setDraft(update(parse(e.target.value)))}
+        onBlur={save.onBlur}
         onKeyDown={(e) => {
-          if (e.key === " ") {
-            e.preventDefault();
-            const next = update(d.pointsParSet);
-            onDraft(next);
-            onCommit(next);
-            focusNext(e.currentTarget, true);
-          } else if (e.key === "Enter") {
-            e.preventDefault();
-            onCommit(draft);
-            focusNext(e.currentTarget, true);
-          }
+          if (e.key !== " " && e.key !== "Enter") return;
+          e.preventDefault();
+          const el = e.currentTarget;
+          if (e.key === " ") save.setDraft(update(d.pointsParSet));
+          focusNext(el, true);
+          save.afterMove(el);
         }}
         onFocus={(e) => e.currentTarget.select()}
       />
@@ -329,6 +408,7 @@ function SetsEditor({
   const bad = firstError !== undefined;
   const shake = useShake(bad);
   const complete = p.decided && !bad;
+  const save = useScoreCommit({ match, distance: d, draft, onDraft, onCommit, single: false });
 
   /** Brouillon après la saisie d'une case : les sets au-delà de la fin du match sont vidés. */
   const withValue = (who: "a" | "b", i: number, v: number | null): ScoreDraft => {
@@ -381,29 +461,27 @@ function SetsEditor({
           !closed && !error && (state === "a" || state === "b") && state !== who && "lose",
           !closed && error && "err",
         )}
-        onChange={(e) => onDraft(withValue(who, i, parse(e.target.value)))}
+        onChange={(e) => save.setDraft(withValue(who, i, parse(e.target.value)))}
         onFocus={(e) => {
           setFocusSet(i);
           e.currentTarget.select();
         }}
-        onBlur={() => {
+        onBlur={(e) => {
           setFocusSet((f) => (f === i ? null : f));
-          onCommit(draft);
+          save.onBlur(e);
         }}
         onKeyDown={(e: KeyboardEvent<HTMLInputElement>) => {
+          if (e.key !== " " && e.key !== "Enter") return;
+          e.preventDefault();
+          const el = e.currentTarget;
           if (e.key === " ") {
-            e.preventDefault();
-            const el = e.currentTarget;
             const next = withValue(who, i, d.pointsParSet);
             // Rendu immédiat : le set suivant doit être ouvert avant d'y porter le focus
-            flushSync(() => onDraft(next));
-            onCommit(next);
-            focusNext(el, true);
-          } else if (e.key === "Enter") {
-            e.preventDefault();
-            onCommit(draft);
-            focusNext(e.currentTarget, true);
+            flushSync(() => save.setDraft(next));
           }
+          focusNext(el, true);
+          // Chaque set validé est enregistré (match en cours), une seule fois.
+          save.afterMove(el);
         }}
       />
     );
@@ -541,6 +619,7 @@ export function ScoreCell({
   size?: "md" | "sm";
 }) {
   disabled = useEditLock() || disabled;
+  const save = useScoreCommit({ match, distance: d, draft, onDraft, onCommit, single: true });
   // Les deux cases d'un match partagent le même brouillon ; on rend celle du joueur demandé.
   const current = draftMatch(match, draft, d);
   const valid = isValidScore(current, d);
@@ -571,21 +650,19 @@ export function ScoreCell({
         onFocus={(e) => e.currentTarget.select()}
         onChange={(e) => {
           const v = e.target.value.trim() === "" ? null : Number(e.target.value);
-          onDraft(who === "a" ? { ...draft, sa: v } : { ...draft, sb: v });
+          save.setDraft(who === "a" ? { ...draft, sa: v } : { ...draft, sb: v });
         }}
-        onBlur={() => onCommit(draft)}
+        onBlur={save.onBlur}
         onKeyDown={(e) => {
           if (e.key !== " " && e.key !== "Enter") return;
           e.preventDefault();
-          const next =
-            e.key === " "
-              ? who === "a"
-                ? { ...draft, sa: d.pointsParSet }
-                : { ...draft, sb: d.pointsParSet }
-              : draft;
-          onDraft(next);
-          onCommit(next);
-          focusNext(e.currentTarget, true);
+          const el = e.currentTarget;
+          if (e.key === " ")
+            save.setDraft(
+              who === "a" ? { ...draft, sa: d.pointsParSet } : { ...draft, sb: d.pointsParSet },
+            );
+          focusNext(el, true);
+          save.afterMove(el);
         }}
       />
     </div>
