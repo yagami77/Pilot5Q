@@ -1,10 +1,11 @@
 /**
- * Parcours de bout en bout du lot 2 : le site construit, servi par `wrangler dev` (Worker + base
- * D1 locale), piloté par Playwright avec DEUX contextes de navigateur — le responsable national
- * et le directeur de jeu (DJ), comme deux appareils différents.
+ * Parcours de bout en bout des lots 2 et 3 : le site construit, servi par `wrangler dev` (Worker
+ * + base D1 locale), piloté par Playwright avec plusieurs contextes de navigateur — le
+ * responsable national, le directeur de jeu (DJ), puis un second responsable — comme autant
+ * d'appareils différents.
  *
- *   (a) première mise en service du responsable ;
- *   (b) chargement de la démonstration sur le serveur ;
+ *   (a) première mise en service du responsable (administrateur) ;
+ *   (b) chargement de la saison d'essai (rejouer le TN 2 de Ronchin) sur le serveur ;
  *   (c) ouverture du TN 2 au DJ et lecture du code ;
  *   (d) connexion du DJ dans le second contexte ;
  *   (e) le DJ saisit des scores, le responsable les voit arriver sans recharger ;
@@ -13,7 +14,15 @@
  *   (g) annulation côté DJ répercutée (puis rétablie) ;
  *   (g') conflit réel entre les deux appareils (409 du serveur) : saisies rejouées par-dessus
  *       celles de l'autre, puis même match saisi des deux côtés et saisie mise de côté ;
- *   (h) clôture par le DJ, écriture refusée, réouverture par le responsable.
+ *   (h) clôture par le DJ, écriture refusée, réouverture par le responsable ;
+ *   (i) saison d'essai : bandeau permanent, rien de publié (ranking.json, tn.json) ; sauvegarde
+ *       téléchargée avec le journal complet du tournoi ;
+ *   (j) saison d'essai supprimée, saison réelle 2026-2027 démarrée et publiée ;
+ *   (k) invitation d'un second responsable, acceptée dans un autre contexte : même saison réelle ;
+ *   (l) l'un modifie, l'autre reçoit le bandeau de conflit avec le nom de l'auteur ;
+ *   (m) désactivation du second compte : sa session tombe, sa connexion est refusée ;
+ *   (n) réinitialisation de son mot de passe par lien ;
+ *   (o) sauvegarde téléchargée depuis Paramètres (saison réelle, aucun secret).
  *
  * Lancement (depuis la racine du dépôt, après `pnpm install`) :
  *
@@ -92,7 +101,20 @@ async function startServer() {
     throw new Error(`Migrations refusées :\n${migrate.stdout}${migrate.stderr}`);
   server = spawn(
     WRANGLER,
-    ["dev", "--port", String(PORT), "--persist-to", dataDir, "--var", `SETUP_CODE:${SETUP_CODE}`],
+    [
+      "dev",
+      "--port",
+      String(PORT),
+      "--persist-to",
+      dataDir,
+      "--var",
+      `SETUP_CODE:${SETUP_CODE}`,
+      // Sans cela, wrangler dev présente au Worker l'adresse de la route de production
+      // (pilot5q.com) : les liens d'invitation, qui reprennent l'origine de la requête, la
+      // porteraient. En production, l'origine est celle du site appelé.
+      "--local-upstream",
+      `localhost:${PORT}`,
+    ],
     { cwd: API_DIR, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, CI: "1" } },
   );
   let log = "";
@@ -270,8 +292,8 @@ async function main() {
     return "connexion locale, aucun appel à /api/auth/login, /api/auth/me = 401";
   });
 
-  await step("(b) chargement de la démonstration sur le serveur", async () => {
-    await resp.getByRole("button", { name: "Charger la démonstration" }).click();
+  await step("(b) chargement de la saison d'essai sur le serveur", async () => {
+    await resp.getByRole("button", { name: "Charger la saison d'essai" }).click();
     await resp.getByText(/Enregistré sur le serveur/).waitFor({ timeout: 30_000 });
     const list = await apiCall(resp, "GET", "/seasons");
     const season = list.body.seasons.find((s) => s.id === "2026-2027");
@@ -279,7 +301,8 @@ async function main() {
     const read = await apiCall(resp, "GET", "/seasons/2026-2027");
     const doc = read.body.doc;
     check(doc.stages.length === 5, "La saison du serveur n'a pas ses 5 étapes.");
-    return `saison 2026-2027 en version ${season.version} : ${doc.clubs.length} clubs, ${doc.players.length} joueurs, ${Math.round(JSON.stringify(doc).length / 1024)} Ko`;
+    check(doc.kind === "test", "La saison d'essai ne porte pas son marqueur.");
+    return `saison d'essai 2026-2027 en version ${season.version} : ${doc.clubs.length} clubs, ${doc.players.length} joueurs, ${Math.round(JSON.stringify(doc).length / 1024)} Ko`;
   });
 
   await step("(c) ouverture du TN 2 au DJ et lecture du code", async () => {
@@ -403,20 +426,16 @@ async function main() {
   );
 
   await step("(g) annulation côté DJ répercutée, puis rétablie", async () => {
-    // La touche Entrée enregistre parfois le même score deux fois de suite (comportement de la
-    // saisie, antérieur au serveur) : on annule jusqu'à ce que le dernier match redevienne à jouer.
-    let undone = 0;
-    while (undone < 4 && !(await pouleDone(dj, 1, 4).isVisible())) {
-      await dj
-        .getByRole("button", { name: /^Annuler/ })
-        .first()
-        .click();
-      const history = dj.getByRole("dialog", { name: "Historique des actions" });
-      await history.getByRole("button", { name: "Confirmer l'annulation" }).click();
-      await history.waitFor({ state: "detached" });
-      undone++;
-      await dj.waitForTimeout(400);
-    }
+    // Correction du lot 3 : un score saisi au clavier (Entrée) est UN événement, et une seule
+    // annulation suffit à rendre le dernier match à jouer.
+    const undone = 1;
+    await dj
+      .getByRole("button", { name: /^Annuler/ })
+      .first()
+      .click();
+    const history = dj.getByRole("dialog", { name: "Historique des actions" });
+    await history.getByRole("button", { name: "Confirmer l'annulation" }).click();
+    await history.waitFor({ state: "detached" });
     await pouleDone(dj, 1, 4).waitFor({ timeout: 10_000 });
     await pouleDone(resp, 1, 4).waitFor({ timeout: 20_000 });
     for (let i = 0; i < undone; i++) {
@@ -426,7 +445,15 @@ async function main() {
     await pouleDone(dj, 1, 5).waitFor({ timeout: 10_000 });
     await pouleDone(resp, 1, 5).waitFor({ timeout: 20_000 });
     await waitSync(dj, "Synchronisé");
-    return "5 → 4 matchs chez le responsable après « Annuler », 5 de nouveau après « Rétablir »";
+    const journal = await apiCall(resp, "GET", `/tournaments/${tournamentId}/journal?after=0`);
+    const p1 = journal.body.events.filter(
+      (e) => e.type === "score.entered" && e.payload.matchId.startsWith("P1-"),
+    );
+    check(
+      p1.length === 5 && p1.every((e) => e.payload.sa !== null && e.payload.sb !== null),
+      `Poule 1 : ${p1.length} événements de score au lieu de 5 (doublon ou score partiel).`,
+    );
+    return "une seule annulation : 5 → 4 matchs chez le responsable, 5 de nouveau après « Rétablir » ; 5 événements de score pour 5 matchs, sans doublon";
   });
 
   await step(
@@ -597,6 +624,250 @@ async function main() {
     },
   );
 
+  /* ---------- Lot 3 : comptes, saison réelle, sauvegarde ---------- */
+
+  const SECOND = {
+    login: "thierry.e2e",
+    name: "Thierry E2E",
+    password: "mot de passe de Thierry e2e",
+    reset: "nouveau mot de passe de Thierry e2e",
+  };
+  const secondContext = await browser.newContext({ viewport: { width: 1680, height: 1000 } });
+  const second = await secondContext.newPage();
+  second.on("dialog", (dialog) => void dialog.accept());
+  pages.second = second;
+  const publicJson = async (path) => {
+    const response = await fetch(`${BASE}/api/public${path}`);
+    return { status: response.status, body: await response.json().catch(() => null) };
+  };
+  /** Sauvegarde téléchargée par le bouton de Paramètres, relue depuis le fichier. */
+  const downloadBackup = async () => {
+    await resp.goto(`${BASE}/responsable/parametres`);
+    const [download] = await Promise.all([
+      resp.waitForEvent("download", { timeout: 30_000 }),
+      resp.getByRole("button", { name: "Télécharger une sauvegarde" }).click(),
+    ]);
+    const { readFileSync } = await import("node:fs");
+    const text = readFileSync(await download.path(), "utf8");
+    return { name: download.suggestedFilename(), text, body: JSON.parse(text) };
+  };
+
+  await step(
+    "(i) saison d'essai : bandeau, rien de publié, sauvegarde avec le journal",
+    async () => {
+      await resp.goto(`${BASE}/responsable`);
+      await resp.getByText("Saison d'essai : rien n'est publié.").waitFor({ timeout: 20_000 });
+      const ranking = await publicJson("/ranking.json");
+      check(ranking.status === 404, `ranking.json publie la saison d'essai (${ranking.status}).`);
+      const tn = await publicJson(`/tournaments/${tournamentId}/tn.json`);
+      check(tn.status === 404, `tn.json publie un tournoi de la saison d'essai (${tn.status}).`);
+      const backup = await downloadBackup();
+      const saved = backup.body.tournaments.find((t) => t.id === tournamentId);
+      check(saved, "Le tournoi n'est pas dans la sauvegarde.");
+      check(
+        saved.events.length === saved.headSeq,
+        `Journal incomplet dans la sauvegarde (${saved.events.length} sur ${saved.headSeq}).`,
+      );
+      for (const word of ["password", "hash", "salt", "token"])
+        check(!backup.text.includes(word), `La sauvegarde contient « ${word} ».`);
+      return `bandeau affiché, ranking.json et tn.json en 404 ; ${backup.name} : ${saved.events.length} événements du TN 2, ${Math.round(backup.text.length / 1024)} Ko, aucun secret`;
+    },
+  );
+
+  await step(
+    "(j) saison d'essai supprimée, saison réelle 2026-2027 démarrée et publiée",
+    async () => {
+      await resp.goto(`${BASE}/responsable/parametres`);
+      await resp.getByRole("button", { name: "Supprimer la saison" }).click();
+      await resp.waitForURL("**/responsable");
+      await resp
+        .getByRole("heading", { name: "Démarrer la saison 2026-2027 (état réel après le TN 2)" })
+        .waitFor({ timeout: 20_000 });
+      await resp.getByRole("button", { name: "Démarrer la saison 2026-2027" }).click();
+      await resp.getByText(/Enregistré sur le serveur/).waitFor({ timeout: 30_000 });
+      check(
+        (await resp.locator("[data-test-season]").count()) === 0,
+        "Bandeau de saison d'essai sur la saison réelle.",
+      );
+      const read = await apiCall(resp, "GET", "/seasons/2026-2027");
+      const doc = read.body.doc;
+      check(!doc.kind, "La saison réelle porte un marqueur d'essai.");
+      check(
+        doc.stages
+          .filter((s) => s.playedOutside)
+          .map((s) => s.number)
+          .join() === "1,2",
+        "TN 1 et TN 2 ne sont pas marqués joués hors Pilot5Q.",
+      );
+      const ranking = await publicJson("/ranking.json");
+      check(
+        ranking.status === 200,
+        `ranking.json ne publie pas la saison réelle (${ranking.status}).`,
+      );
+      check(
+        ranking.body.joueurs.length === 129 && ranking.body.type === "TN2",
+        `Classement publié inattendu (${ranking.body.joueurs.length} joueurs, ${ranking.body.type}).`,
+      );
+      await resp.goto(`${BASE}/responsable/tn/tn2-2026-2027`);
+      await resp.getByText("Tournoi joué hors Pilot5Q.").waitFor({ timeout: 20_000 });
+      return `saison réelle en version ${read.body.version} (${doc.players.length} joueurs, ${doc.clubs.length} clubs) ; ranking.json : 129 joueurs « ${ranking.body.ranking} » ; TN 2 « joué hors Pilot5Q »`;
+    },
+  );
+
+  let secondId = "";
+  await step(
+    "(k) invitation d'un second responsable, acceptée dans un autre contexte",
+    async () => {
+      await resp.goto(`${BASE}/responsable/parametres`);
+      await resp.getByLabel("Nom de la personne").fill(SECOND.name);
+      await resp.getByRole("button", { name: "Inviter un responsable" }).click();
+      const field = resp.getByLabel("Lien à transmettre");
+      await field.waitFor({ timeout: 20_000 });
+      const link = await field.inputValue();
+      check(
+        link.startsWith(`${BASE}/invitation/`),
+        `Lien d'invitation inattendu : ${link.slice(0, 40)}…`,
+      );
+      await resp
+        .getByText("Lien valable 7 jours, à usage unique : envoyez-le vous-même à la personne.")
+        .first()
+        .waitFor();
+      // Un lien inventé : page claire, pas de formulaire.
+      await second.goto(`${BASE}/invitation/ce-lien-n-existe-pas`);
+      await second.getByRole("heading", { name: "Lien inconnu" }).waitFor({ timeout: 20_000 });
+      await second.goto(link);
+      await second
+        .getByRole("heading", { name: "Créer votre compte de responsable" })
+        .waitFor({ timeout: 20_000 });
+      await second.getByLabel("Identifiant").fill(SECOND.login);
+      await second.getByLabel("Mot de passe (12 caractères au moins)").fill(SECOND.password);
+      await second.getByLabel("Mot de passe, une seconde fois").fill(SECOND.password);
+      await second.getByRole("button", { name: /Créer mon compte/ }).click();
+      await second.waitForURL("**/responsable", { timeout: 20_000 });
+      await second.getByRole("heading", { name: "Tableau de bord de la saison" }).waitFor({
+        timeout: 30_000,
+      });
+      const me = await apiCall(second, "GET", "/auth/me");
+      check(
+        me.status === 200 && me.body.user.login === SECOND.login && me.body.user.admin === false,
+        "Session du second responsable absente, ou administrateur à tort.",
+      );
+      secondId = me.body.user.id;
+      const seen = await apiCall(second, "GET", "/seasons/2026-2027");
+      const mine = await apiCall(resp, "GET", "/seasons/2026-2027");
+      check(
+        seen.body.version === mine.body.version,
+        "Les deux responsables ne voient pas la même version.",
+      );
+      check(!seen.body.doc.kind, "Le second responsable ne voit pas la saison réelle.");
+      // Le lien a servi.
+      const again = await (
+        await fetch(`${BASE}/api/invitations/${link.split("/invitation/")[1]}`)
+      ).json();
+      check(again.error?.code === "invitation_used", "Le lien d'invitation sert encore.");
+      return `compte « ${SECOND.login} » créé par le lien, non administrateur ; même saison (version ${seen.body.version}) chez les deux ; lien inventé et lien déjà servi refusés`;
+    },
+  );
+
+  await step(
+    "(l) l'un modifie, l'autre reçoit le bandeau de conflit avec le nom de l'auteur",
+    async () => {
+      await resp.goto(`${BASE}/responsable/parametres`);
+      await second.goto(`${BASE}/responsable/parametres`);
+      const fee = second.getByLabel(/Droit d'inscription/);
+      await fee.waitFor({ timeout: 20_000 });
+      await fee.fill("25");
+      await second.getByText(/Enregistré sur le serveur/).waitFor({ timeout: 30_000 });
+      // Le premier responsable, sans recharger, modifie une autre valeur de la même saison.
+      await resp.getByLabel(/Dotation FFB/).fill("11");
+      const banner = resp.getByText(`La saison a été modifiée par ${SECOND.name}.`);
+      await banner.waitFor({ timeout: 30_000 });
+      const read = await apiCall(resp, "GET", "/seasons/2026-2027");
+      check(
+        read.body.doc.settings.inscriptionFee === 25,
+        "La modification du second a été écrasée.",
+      );
+      check(read.body.updatedByName === SECOND.name, "Le serveur ne nomme pas l'auteur.");
+      return `bandeau « La saison a été modifiée par ${SECOND.name}. » ; la modification du second est gardée sur le serveur`;
+    },
+  );
+
+  await step("(m) désactivation du second compte : sa session tombe", async () => {
+    await resp.goto(`${BASE}/responsable/parametres`);
+    const row = resp.locator(`[data-account="${SECOND.login}"]`);
+    await row.getByRole("button", { name: "Désactiver" }).click();
+    await row.getByText("désactivé", { exact: true }).waitFor({ timeout: 20_000 });
+    const me = await apiCall(second, "GET", "/auth/me");
+    check(me.status === 401, `La session du compte désactivé vaut encore (${me.status}).`);
+    await second.reload();
+    await second.waitForURL((url) => !url.pathname.startsWith("/responsable/parametres"), {
+      timeout: 20_000,
+    });
+    const login = await apiCall(second, "POST", "/auth/login", {
+      login: SECOND.login,
+      password: SECOND.password,
+    });
+    check(
+      login.status === 403 && login.body.error.code === "account_disabled",
+      `Connexion du compte désactivé : ${login.status}.`,
+    );
+    return `session refusée (401), page quittée (${new URL(second.url()).pathname}), connexion refusée (403 account_disabled)`;
+  });
+
+  await step("(n) réinitialisation du mot de passe par lien", async () => {
+    const row = resp.locator(`[data-account="${SECOND.login}"]`);
+    await row.getByRole("button", { name: "Réactiver" }).click();
+    await row.getByRole("button", { name: "Lien de réinitialisation" }).click();
+    const field = resp.getByLabel("Lien à transmettre");
+    await resp.getByText(`Réinitialisation du mot de passe de ${SECOND.name}`).waitFor({
+      timeout: 20_000,
+    });
+    const link = await field.inputValue();
+    await second.goto(link);
+    await second
+      .getByRole("heading", { name: "Choisir un nouveau mot de passe" })
+      .waitFor({ timeout: 20_000 });
+    await second.getByLabel("Mot de passe (12 caractères au moins)").fill(SECOND.reset);
+    await second.getByLabel("Mot de passe, une seconde fois").fill(SECOND.reset);
+    await second.getByRole("button", { name: /Enregistrer et entrer/ }).click();
+    await second.waitForURL("**/responsable", { timeout: 20_000 });
+    const me = await apiCall(second, "GET", "/auth/me");
+    check(
+      me.status === 200 && me.body.user.id === secondId,
+      "Session absente après réinitialisation.",
+    );
+    const old = await apiCall(second, "POST", "/auth/login", {
+      login: SECOND.login,
+      password: SECOND.password,
+    });
+    check(old.status === 401, `L'ancien mot de passe vaut encore (${old.status}).`);
+    const fresh = await apiCall(second, "POST", "/auth/login", {
+      login: SECOND.login,
+      password: SECOND.reset,
+    });
+    check(fresh.status === 200, `Le nouveau mot de passe est refusé (${fresh.status}).`);
+    await second.goto(link);
+    await second.getByRole("heading", { name: "Lien déjà utilisé" }).waitFor({ timeout: 20_000 });
+    return "compte réactivé, lien de réinitialisation suivi : nouveau mot de passe accepté, ancien refusé, lien déjà servi refusé";
+  });
+
+  await step("(o) sauvegarde téléchargée depuis Paramètres", async () => {
+    const backup = await downloadBackup();
+    const season = backup.body.seasons.find((s) => s.id === "2026-2027");
+    check(season && !season.doc.kind, "La saison réelle n'est pas dans la sauvegarde.");
+    check(season.doc.settings.inscriptionFee === 25, "La sauvegarde n'a pas la dernière version.");
+    const logins = backup.body.accounts.map((a) => a.login).sort();
+    check(
+      logins.join() === [ADMIN.login, SECOND.login].sort().join(),
+      `Comptes de la sauvegarde : ${logins.join(", ")}.`,
+    );
+    for (const word of ["password", "hash", "salt", "token"])
+      check(!backup.text.includes(word), `La sauvegarde contient « ${word} ».`);
+    check(!backup.text.includes(SECOND.reset), "La sauvegarde contient un mot de passe.");
+    return `${backup.name} : saison réelle version ${season.version}, ${backup.body.accounts.length} comptes sans secret, ${backup.body.tournaments.length} tournoi(s)`;
+  });
+
+  await secondContext.close();
   await browser.close();
 }
 

@@ -465,13 +465,19 @@ Aucun de ces gestes n'a été essayé en production.
 ## Parcours de bout en bout
 
 `apps/api/e2e/lot2.e2e.mjs` : le site construit, servi par `wrangler dev` sur une base D1 neuve,
-piloté par Playwright avec deux contextes de navigateur (le responsable et le DJ) : (a) mise en
-service du responsable ; (b) chargement de la démonstration sur le serveur ; (c) ouverture du TN 2
-au DJ et lecture du code ; (d) connexion du DJ ; (e) le DJ saisit des scores, le responsable les
-voit arriver sans recharger ; (f) le DJ passe hors ligne, saisit 3 scores, ferme et rouvre la
-page, revient en ligne, les 3 scores arrivent ; (g) annulation côté DJ répercutée ; (g') conflit
-réel entre les deux appareils (409) : saisies rejouées, puis même match saisi des deux côtés et
-saisie mise de côté ; (h) clôture par le DJ, écriture refusée, réouverture par le responsable.
+piloté par Playwright avec trois contextes de navigateur (le responsable, le DJ, un second
+responsable) : (a) mise en service du responsable ; (b) chargement de la saison d'essai sur le
+serveur ; (c) ouverture du TN 2 au DJ et lecture du code ; (d) connexion du DJ ; (e) le DJ saisit
+des scores, le responsable les voit arriver sans recharger ; (f) le DJ passe hors ligne, saisit 3
+scores, ferme et rouvre la page, revient en ligne, les 3 scores arrivent ; (g) une seule annulation
+côté DJ répercutée (un événement par score saisi) ; (g') conflit réel entre les deux appareils
+(409) : saisies rejouées, puis même match saisi des deux côtés et saisie mise de côté ; (h) clôture
+par le DJ, écriture refusée, réouverture par le responsable ; (i) saison d'essai : bandeau, rien de
+publié, sauvegarde avec le journal complet ; (j) saison d'essai supprimée, saison réelle démarrée
+et publiée ; (k) invitation d'un second responsable acceptée dans un autre contexte, même saison ;
+(l) l'un modifie, l'autre reçoit le bandeau de conflit avec le nom de l'auteur ; (m) désactivation
+du second compte, sa session tombe ; (n) réinitialisation par lien ; (o) sauvegarde téléchargée.
+Résultat du 2 décembre 2026 : 17 étapes réussies sur 17.
 
 ```sh
 pnpm --filter @pilot5q/web build
